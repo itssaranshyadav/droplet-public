@@ -1,0 +1,405 @@
+import { useState, type FormEvent } from "react";
+import { dmy, inrExact, istDate, istTime, mondayOf, num, weekday } from "./money";
+import { deleteTransaction, logTransaction, updateAmount, updateShare,
+         type GoalState, type Txn } from "./api";
+import { settlementReceived } from "./settle";
+import { Effects, Glyph, Icon } from "./Bits";
+import Sheet from "./Sheet";
+
+/* The detail sheet is where the mechanism gets explained -- once, for the row
+   you asked about, instead of nine grey paragraphs sitting permanently in the
+   layout of three screens. */
+export default function TxnSheet({ t, g, onClose, onSaved }: {
+  t: Txn; g: GoalState; onClose: () => void; onSaved: () => void;
+}) {
+  const amt = num(t.amount_minor);
+  const share = num(t.my_share_minor);
+  const d = istDate(t.occurred_at);
+  const inHorizon = d >= g.start_date && d <= g.target_date;
+  const explanation = explain(t, inHorizon);
+
+  /* One panel at a time.
+     Both disclosures could be opened at once, which put two full-width primary
+     buttons on one screen and an explanation under whichever form the reader was
+     not looking at. They are different jobs -- this row is wrong, versus a second
+     real thing happened afterwards -- so opening either closes the other, and the
+     one left closed stays out of the way entirely rather than sitting beneath an
+     open form as a second thing to press. */
+  const [panel, setPanel] = useState<null | "correct" | "back">(null);
+
+  // A transfer leg is half of one movement; correcting it alone would leave the
+  // pair unbalanced, and nothing in the app can write the other half.
+  const canCorrect = !t.is_transfer;
+  const canPayBack = t.is_discretionary && t.affects_balance && amt > share;
+
+  return (
+    <Sheet onClose={onClose} title={t.note ?? t.category_name ?? "Transaction"}
+           subtitle={
+             // The title falls back to the category, so repeating it below gave
+             // "Rent / Rent · Tue 1 Sep".
+             (t.note && t.category_name ? t.category_name + " · " : "")
+             + `${weekday(d)} ${dmy(d)}, ${istTime(t.occurred_at)}`
+           }>
+      <div style={{ display: "flex", alignItems: "center", gap: 13, margin: "16px 0 4px" }}>
+        <Glyph name={t.category_name} discretionary={t.is_discretionary} large />
+        <span style={{ marginLeft: "auto", fontSize: 22, fontWeight: 700, letterSpacing: "-0.02em" }}
+              className="num">
+          {t.direction === "credit" ? "+" : ""}{inrExact(amt)}
+        </span>
+      </div>
+
+      {t.direction === "debit" && (
+        <>
+          <div className="srow"><span className="k">Left your account</span>
+            <span className="v num">
+              {t.affects_balance ? inrExact(amt) : "Nothing — someone else paid"}
+            </span></div>
+          <div className="srow"><span className="k">Your share</span>
+            <span className="v num">{inrExact(share)}</span></div>
+        </>
+      )}
+      {/* Kept to two or three words: the explanation is the block below, and a
+          sentence here wrapped the label onto its own line. */}
+      <div className="srow"><span className="k">Counts toward</span>
+        <span className="v">
+          {t.counts_spend && inHorizon ? `Week of ${dmy(mondayOf(d))}` : "Nothing"}
+        </span></div>
+
+      {/* Only the rows whose behaviour is not obvious from the four lines above.
+          An ordinary discretionary expense said "it reduces this week's allowance
+          by its full amount" under a Counts toward row that already said which
+          week -- the same fact twice, on the row you open most. */}
+      {explanation && <p className="why">{explanation}</p>}
+
+      {canCorrect && panel !== "back" && (
+        <>
+          <button type="button" className="disclose" aria-expanded={panel === "correct"}
+                  onClick={() => setPanel(panel === "correct" ? null : "correct")}>
+            <span>Correct this entry</span>
+            <Icon name="down" />
+          </button>
+          {panel === "correct" && <Correct t={t} onSaved={onSaved} onGone={onClose} />}
+        </>
+      )}
+
+      {canPayBack && panel !== "correct" && (
+        <>
+          {panel === null && (
+            <p className="sub">
+              {inrExact(amt - share)} owed to you, and already counted as owed.
+              Nothing to do until it arrives.
+            </p>
+          )}
+          <button type="button" className="disclose" aria-expanded={panel === "back"}
+                  onClick={() => setPanel(panel === "back" ? null : "back")}>
+            <span>It's come back</span>
+            <Icon name="down" />
+          </button>
+          {panel === "back" && <PaidBack t={t} owed={amt - share} onSaved={onSaved} />}
+        </>
+      )}
+    </Sheet>
+  );
+}
+
+function explain(t: Txn, inHorizon: boolean): string | null {
+  if (t.is_transfer) {
+    return "Transfer between your own accounts. Money moved, nothing spent — so it "
+      + "is out of every spend total.";
+  }
+  if (!t.is_discretionary) {
+    // A schedule link on a CREDIT is income, not a committed expense -- and
+    // [0003] only auto-posts debits, so a linked credit was always logged by
+    // hand [income-link-fix], never "posted itself".
+    return t.direction === "credit"
+      ? "Linked income. Recorded by hand against its own recurring rule — "
+        + "income never auto-posts, only committed spend does. It was already "
+        + "assumed to arrive, so logging it never touches your allowance."
+      : "Committed. It carries a schedule link and posted itself on its due date. "
+        + "Subtracted before the baseline was worked out, so it never reduces your "
+        + "allowance.";
+  }
+  if (!t.affects_balance) {
+    return "Someone else paid. Nothing left your account. The share was still yours "
+      + "to eat, so it comes off this week's allowance in full.";
+  }
+  if (t.direction === "debit" && num(t.my_share_minor) === 0) {
+    return "Settling up. Money moved, none of it spending. What it covered was "
+      + "charged on the day you used it; charging it again counts it twice.";
+  }
+  if (t.direction === "credit") {
+    // Three shapes, not two [invariant: settles_split decides the position,
+    // never the category]. Lumping all three into "a settlement" told a
+    // stipend or a gift it was clearing a debt it never touched.
+    if (t.counts_spend) {
+      return "Refund of a discretionary expense. Nets against the week it falls in, "
+        + "and raises what is left.";
+    }
+    if (t.refund_of) {
+      return "Refund of a committed expense. That money was never charged to your "
+        + "allowance, so returning it doesn't raise one — it just isn't netted "
+        + "against spend.";
+    }
+    return t.settles_split
+      ? "A settlement — someone squaring up what they owed you. Reduces what "
+        + "you're owed, not your spend."
+      : "Money in — a stipend, gift, or reimbursement, not a settlement. It "
+        + "doesn't reduce spend, and it doesn't move what you're owed either.";
+  }
+  if (!inHorizon) {
+    return "Discretionary, but dated outside the goal's horizon. It sits in your "
+      + "balance and touches no allowance.";
+  }
+  // The ordinary case explains nothing the rows above have not already said.
+  return null;
+}
+
+
+/* Correcting an entry.
+   ──────────────────────────────────────────────────────────────────────────
+   One control, not three. Amount, share and delete were arriving as separate
+   stacked forms, each correct alone and incoherent together: two full-width
+   primary buttons on one screen, an explanatory paragraph sitting under the
+   wrong one, and the same two figures restated three times in 1020px of sheet.
+   They are all the same job -- this row is wrong, fix it -- so they are one
+   disclosure with one Save.
+
+   Amount is editable because refunds are not. `refund_of` exists and [FIX-9]
+   knows how to net one, but nothing could ever write it, so a returned purchase
+   had no expression. Correcting the row in place also puts the money back in
+   the week it was committed rather than the week the shop processed it.
+
+   Share follows the amount down. `my_share_minor <= amount_minor` is a table
+   constraint, and you cannot have eaten more than the bill -- so lowering the
+   amount past the share lowers both, in one statement, and says so before you
+   press anything.
+
+   A COMMITTED row is correctable too, and shows no share field. Its share always
+   equals its amount -- the auto-poster writes both from the one figure on the
+   rule -- so a second input would only be a way to make that untrue. Rent rising
+   mid-lease, or a recharge posting at the wrong price, previously needed the
+   Supabase table editor. Deleting one is safe from the poster:
+   post_due_commitments advances `next_due` and sets `posted` when it writes, so a
+   removed row is never written again -- which is also what makes it the row most
+   worth confirming before removing, since nothing else will notice it is gone.
+
+   Delete asks first. It is the only irreversible thing in the app, the row is
+   often one tap from a mis-typed amount, and the nightly backup is up to
+   24 hours stale.                                                            */
+function Correct({ t, onSaved, onGone }: {
+  t: Txn; onSaved: () => void; onGone: () => void;
+}) {
+  const amt = num(t.amount_minor);
+  const share = num(t.my_share_minor);
+  // Committed rows carry share = amount by construction, so the share tracks the
+  // amount here rather than being asked for.
+  const tracks = !t.is_discretionary;
+  const [amount, setAmount] = useState((amt / 100).toFixed(2));
+  const [value, setValue] = useState((share / 100).toFixed(2));
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const a = Number(amount);
+  const v = tracks ? a : Number(value);
+  const amountOk = amount.trim() !== "" && Number.isFinite(a) && a >= 0;
+  const shareOk = tracks || (value.trim() !== "" && Number.isFinite(v) && v >= 0);
+  const valid = amountOk && shareOk;
+  // What the share will actually become, which is not always what is typed.
+  const effectiveShare = valid && v > a ? a : v;
+  const clamped = valid && !tracks && v > a;
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    if (!valid) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      // Amount first: it carries the clamp, so a share above the new amount is
+      // already corrected by the time updateShare runs and cannot be rejected.
+      if (Math.round(a * 100) !== amt) await updateAmount(t.id, a, Math.round(v * 100));
+      if (Math.round(effectiveShare * 100) !== share) await updateShare(t.id, effectiveShare);
+      setMsg({ ok: true, text: "Saved" });
+      onSaved();
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove() {
+    setBusy(true);
+    setMsg(null);
+    try {
+      await deleteTransaction(t.id);
+      onSaved();
+      onGone();
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={save} style={{ marginTop: 8 }}>
+      <label className="label" htmlFor="amt-edit">Amount, rupees</label>
+      <input id="amt-edit" className="input num" type="text" inputMode="decimal"
+             value={amount} autoFocus
+             onChange={(e) => setAmount((e.target as HTMLInputElement).value)} />
+
+      {!tracks && (
+        <>
+          <label className="label" htmlFor="share-edit">My share, rupees</label>
+          <input id="share-edit" className="input num" type="text" inputMode="decimal"
+                 value={value}
+                 onChange={(e) => setValue((e.target as HTMLInputElement).value)} />
+        </>
+      )}
+
+      {tracks && (
+        <p className="sub">
+          {t.direction === "credit"
+            ? "Linked income, so your share follows the amount. Either way it "
+              + "never touches your allowance — only your balance."
+            : "Committed, so your share follows the amount. Either way it never "
+              + "touches your allowance — only your balance."}
+        </p>
+      )}
+      {clamped && (
+        <p className="sub">
+          Share drops to {inrExact(Math.round(a * 100))}. It cannot exceed the amount.
+        </p>
+      )}
+      {valid && a === 0 && (
+        <p className="sub">
+          Zero takes it out of your spending and keeps the row. Returned in full?
+          Delete it instead.
+        </p>
+      )}
+      {(!amountOk && amount.trim() !== "") || (!shareOk && value.trim() !== "") ? (
+        <p className="foot err">Both must be a number, zero or more.</p>
+      ) : null}
+
+      <button className="btn" disabled={!valid || busy}>{busy ? "Saving…" : "Save"}</button>
+
+      {!confirming ? (
+        <button type="button" className="btn quiet" disabled={busy}
+                onClick={() => setConfirming(true)}>Delete this entry</button>
+      ) : (
+        <>
+          <p className="foot">
+            Permanent. The nightly backup can be a day behind, so there may be
+            nothing to restore from.
+            {/* Only a debit's schedule has actually moved on -- next_due on a
+                CREDIT rule never advances [0003], and Income infers "received"
+                from this row's mere existence, so deleting a linked credit
+                un-receives it rather than freeing anything from a schedule. */}
+            {tracks && (t.direction === "credit"
+              ? " Income never auto-posts, so nothing was freed by logging this — "
+                + "deleting it just puts the occurrence back as unreceived in Income."
+              : " Its schedule has moved on, so it will not post again.")}
+          </p>
+          <button type="button" className="btn quiet" disabled={busy} onClick={remove}>
+            {busy ? "Deleting…" : "Yes, delete it"}
+          </button>
+          <button type="button" className="btn second"
+                  disabled={busy} onClick={() => setConfirming(false)}>Keep it</button>
+        </>
+      )}
+
+      {msg && <p className={"foot " + (msg.ok ? "" : "err")} role="status">{msg.text}</p>}
+    </form>
+  );
+}
+
+/* "It's come back" — a settlement, recorded from the bill it settles.
+   ──────────────────────────────────────────────────────────────────────────
+   Separate from Correct above, and deliberately so. Correcting says the row was
+   always wrong; this says a second, real thing happened afterwards. Money moved
+   twice, so the feed shows two rows.
+
+   Doing nothing is the correct action while a bill is still outstanding:
+   v_splitwise_position adds `amount - share` the moment the row is written, so
+   the remainder is already counted as owed. The collapsed state says so, because
+   a control that looks like a required field invites recording a receipt that has
+   not happened -- which takes the debt off the position while the money is still
+   outside.
+
+   One route, so no question is asked. This sheet records money that arrived
+   against a specific bill, and there is only one place it arrives: the bank.
+
+   Netting a debt inside Splitwise is not a settlement this sheet can record --
+   no money moved, so there is no row to write, and writing one would take the
+   debt off the DERIVED position while the confirmed reading stayed put,
+   manufacturing a gap on Plan that no transaction explains. That is the signal
+   the check exists to give. Netting belongs on Credits, or better, in the
+   Splitwise reading on Plan.
+
+   Cash is gone from the interface everywhere [0014 stands in the schema]: no
+   settlement is taken in cash, and an option nobody picks is only a way to
+   mis-tap into a row whose money net worth cannot see.
+
+   What the row IS -- a credit, share zero, settles_split, and which of the three
+   routes moves the bank -- lives in settle.ts. It was written out here and again
+   in the add sheet, and the two copies had already begun to disagree.
+
+   The figure offered is this bill's remainder, not a running outstanding
+   balance: settlement rows carry no link back to what they settle, so recording
+   half today leaves this row offering the original remainder tomorrow. What you
+   are owed in total is v_splitwise_position's job and it nets every settlement
+   already.                                                                    */
+function PaidBack({ t, owed, onSaved }: { t: Txn; owed: number; onSaved: () => void }) {
+  const [value, setValue] = useState((owed / 100).toFixed(2));
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const n = Number(value);
+  const valid = value.trim() !== "" && Number.isFinite(n) && n > 0 && n * 100 <= owed + 0.5;
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!valid) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      await logTransaction(settlementReceived("bank", {
+        amount: n,
+        category: t.category_name ?? undefined,
+        for: t.note,
+      }));
+      setMsg({ ok: true, text: "Recorded" });
+      onSaved();
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} style={{ marginTop: 8 }}>
+      <p className="sub" style={{ marginTop: 0 }}>
+        Only money that has reached you. While it is still owed, Droplet counts it
+        already.
+      </p>
+      <label className="label" htmlFor="back">How much came back, rupees</label>
+      <input id="back" className="input num" type="text" inputMode="decimal"
+             value={value} autoFocus
+             onChange={(e) => setValue((e.target as HTMLInputElement).value)} />
+      {value.trim() !== "" && !valid && (
+        <p className="foot err">Must be more than zero and at most {inrExact(owed)}.</p>
+      )}
+
+      <Effects rows={[
+        { k: "Bank balance", v: "Rises" },
+        { k: "This week's allowance", v: "No change" },
+        { k: "What you're owed", v: "Falls" },
+      ]} />
+      <p className="foot">Part of it is fine.</p>
+
+      <button className="btn" disabled={!valid || busy}>{busy ? "Saving…" : "Record it"}</button>
+      {msg && <p className={"foot " + (msg.ok ? "" : "err")} role="status">{msg.text}</p>}
+    </form>
+  );
+}

@@ -1,0 +1,21 @@
+-- Re-pin the search_path 0012 dropped.
+--
+-- 0012 recreated trg_guard_shortcut_category to cover source = 'app'. `create or
+-- replace function` rebuilds a function's settings from the statement, and that
+-- statement said nothing about search_path, so the pin 0004 had applied went with it
+-- -- silently. Supabase's advisor caught it as function_search_path_mutable on the
+-- next check; nothing in the test suite would have.
+--
+-- Neither trigger function is security definer, so the exposure is small. But this one
+-- resolves `categories` unqualified, which is precisely the case 0004 closed, and a
+-- hardening step that quietly reverts is worse than one never taken: the next reader
+-- sees 0004 and believes it still holds.
+--
+-- Both are re-pinned, not just the one that regressed. trg_touch_updated_at shares the
+-- same fate the moment it is recreated, and this is the line someone will grep for
+-- when it happens.
+--
+-- The lesson generalises: any `create or replace function` in a later migration must
+-- restate its settings, or re-run these two lines.
+alter function trg_touch_updated_at() set search_path = public;
+alter function trg_guard_shortcut_category() set search_path = public;

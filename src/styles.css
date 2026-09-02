@@ -1,0 +1,1231 @@
+/* Droplet — "Level"
+   ────────────────────────────────────────────────────────────────────────────
+   One cascade, written once. The file this replaced had a `revisions` section
+   that re-declared .dayhead, .tabitem, .feed, .txnamt and .disc, then a
+   `contrast corrections` section after that, so reading it no longer told you
+   what rendered. Everything here is declared exactly once.
+
+   The palette is FC Barcelona's, taken as three colours with three jobs rather
+   than as a kit:
+
+     blau   #004D98   the accent. Under baseline, credits, buttons, links.
+     or     #8F6400 / #B8830F   "ease off". Over baseline. NOT an alarm — the
+                      allowance identity spends an overspent week back out of
+                      the weeks that follow [invariant 8], so the interface
+                      must not shout about something the maths self-corrects.
+     grana  #A50044   errors only. A failed save, a value that will not parse.
+                      Never a spending state.
+
+   Contrast is measured, not eyeballed, because scripts/a11y.mjs asserts it.
+   Two text greys only: any grey light enough to read as a third tier fails
+   4.5:1 on white (#7C8695 reaches 3.7), so --ink-2 carries every piece of
+   secondary text — captions, times, axis labels, legends — and --mark is
+   barred from carrying words.
+   ──────────────────────────────────────────────────────────────────────────── */
+
+:root {
+  /* ground */
+  --bg:        #F0F0EF;   /* neutral off-white, no hue pulled toward the accent */
+  --card:      #FFFFFF;
+  --sunk:      #E8ECF1;   /* tracks, chips, glyph wells */
+  --line:      #E2E6EC;
+
+  /* ink */
+  --ink:       #101418;   /* 18.1:1 on card */
+  --ink-2:     #5A6470;   /* 6.0:1 on card — ALL secondary text */
+  --mark:      #A3ADBA;   /* non-text marks only */
+
+  /* semantics */
+  --accent:    #004D98;   /* 8.4:1 on card; white on it 8.4:1 */
+  --accent-w:  #E3ECF7;
+  --warn:      #8F6400;   /* 5.3:1 — "ease off" as text */
+  --warn-mark: #B8830F;   /* 3.3:1 — "ease off" as a mark */
+  --warn-w:    #F7EEDA;
+  /* Dark red for the over-baseline BARS specifically, by request -- amber was
+     the deliberate choice [invariant 8, rule 3]: an overspent week is absorbed
+     by the weeks after it, and the design's whole point was not to alarm about
+     something the maths self-corrects. This inverts that read wherever it is
+     applied. Kept separate from --error rather than reused, so the two can
+     still be told apart in the source even though they now look close. */
+  --overspend: #6E0026;
+  --error:     #A50044;   /* 7.8:1 */
+
+  /* category identity. Discretionary only — committed spend is always neutral,
+     which is invariant 4 encoded in colour. Re-spread away from 200–240° now
+     that the accent owns blue. Every one clears 3:1 on white, and none of them
+     carries identity alone: the glyph and the label are always beside it. */
+  --c-food:     #C2610C;
+  --c-groceries:#5C8438;
+  --c-commute:  #2E7A70;
+  --c-travel:   #6A4FA8;
+  --c-shopping: #A34D82;
+  --c-health:   #B04A55;
+  --c-misc:     #6E7884;
+  --c-fixed:    #7C8695;  /* every committed category */
+
+  /* chrome */
+  --nav:       rgba(244, 244, 243, 0.82);
+  --scrim:     rgba(12, 18, 26, 0.42);
+  --sheet-shadow: 0 -6px 34px rgba(12, 18, 26, 0.20);
+  --grid:      rgba(16, 20, 24, 0.09);
+
+  /* scale — spacing is 4-based, radii are three values, nothing else */
+  --r-ctl:  12px;
+  --r-card: 20px;
+  --r-pill: 999px;
+
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg:        #0C0F13;   /* already off-black; nothing to nudge on this side */
+    --card:      #151A20;
+    --sunk:      #1E242C;
+    --line:      #232A33;
+
+    --ink:       #E9EDF2;
+    --ink-2:     #98A3B2;   /* 6.9:1 on card */
+    --mark:      #5D6773;
+
+    --accent:    #4D9BEE;   /* 6.1:1 on card */
+    --accent-w:  #12202E;
+    --warn:      #E8B23C;   /* 9.1:1 */
+    --warn-mark: #E8B23C;
+    --warn-w:    #2A2211;
+    --overspend: #B8324A;   /* lifted for dark ground; #6E0026 fails 3:1 there */
+    --error:     #F0748F;
+
+    --c-food:     #E08A45;
+    --c-groceries:#8FB86A;
+    --c-commute:  #4FA79B;
+    --c-travel:   #9584D6;
+    --c-shopping: #CE84AC;
+    --c-health:   #DC8189;
+    --c-misc:     #97A2AF;
+    --c-fixed:    #6B7683;
+
+    --nav:       rgba(12, 15, 19, 0.82);
+    --scrim:     rgba(0, 0, 0, 0.56);
+    --sheet-shadow: 0 -6px 34px rgba(0, 0, 0, 0.5);
+    --grid:      rgba(233, 237, 242, 0.11);
+
+    color-scheme: dark;
+  }
+}
+
+* { box-sizing: border-box; }
+
+html, body { height: 100%; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 17px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+}
+
+/* Digits hold their width wherever they form a column. The hero figures are
+   deliberately proportional — tabular digits read mechanical at 40px+. */
+.num { font-variant-numeric: tabular-nums; }
+
+button { font: inherit; color: inherit; }
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+/* ── shell ───────────────────────────────────────────────────────────────── */
+
+.app { height: 100%; overflow: hidden; }
+
+/* The scroll container, not the document. A fixed scroller keeps the tab bar
+   and the nav bar out of the scrolling flow and lets overscroll-behavior stop
+   the rubber-band chaining that makes a standalone PWA feel like a web page. */
+.scroller {
+  position: fixed;
+  inset: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  padding-bottom: calc(56px + env(safe-area-inset-bottom));
+}
+
+.page {
+  width: 100%;
+  max-width: 30rem;
+  margin: 0 auto;
+  padding: 0 20px 32px;
+}
+
+/* ── nav bar ─────────────────────────────────────────────────────────────── */
+
+/* Large title in flow, condensing to an inline title on a translucent bar once
+   it scrolls away. Translucency appears in exactly two places in this app —
+   here and the tab bar — because that is the iOS convention for chrome that
+   content passes under, not a glass effect. */
+.navbar {
+  position: fixed;
+  top: 0; left: 0; right: 0;
+  z-index: 20;
+  padding-top: env(safe-area-inset-top);
+  background: var(--nav);
+  -webkit-backdrop-filter: saturate(180%) blur(18px);
+  backdrop-filter: saturate(180%) blur(18px);
+  border-bottom: 1px solid transparent;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease-out;
+}
+.navbar.on { opacity: 1; border-bottom-color: var(--line); }
+.navbar .inner {
+  max-width: 30rem;
+  margin: 0 auto;
+  padding: 11px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+}
+.navbar h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: calc(env(safe-area-inset-top) + 20px) 0 4px;
+}
+.eyebrow { font-size: 15px; font-weight: 500; color: var(--ink-2); }
+/* 30px, the old size, wrapped "Weekday, DD Month" to two lines on Today for
+   many real dates even with the weekday abbreviated -- checked against all
+   168 weekday x month x day-length combinations at 320px, the narrowest
+   supported width, not just today's. 23px is the largest size that stayed
+   clean across every one of them, with one px of margin over the 24px
+   boundary where Chromium first breaks (WebKit held at 24). Other tabs (a
+   single word: "Insights", "Plan") never come close to wrapping at this size,
+   so the drop only costs anything on Today. */
+.title {
+  margin: 0;
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: -0.024em;
+  line-height: 1.2;
+}
+
+.avatar {
+  flex: none;
+  width: 44px; height: 44px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: none;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  margin: -4px -8px 0 0;
+}
+.avatar span {
+  width: 34px; height: 34px;
+  border-radius: var(--r-pill);
+  background: var(--sunk);
+  color: var(--ink-2);
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+/* ── tab bar ─────────────────────────────────────────────────────────────── */
+
+.tabbar {
+  position: fixed;
+  bottom: 0; left: 0; right: 0;
+  z-index: 20;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  background: var(--nav);
+  -webkit-backdrop-filter: saturate(180%) blur(18px);
+  backdrop-filter: saturate(180%) blur(18px);
+  border-top: 1px solid var(--line);
+  /* The full inset put 34px of dead space under the labels on a notched phone,
+     on top of the item's own 6px. Eight of those come back, which closes the
+     gap without letting a 44px target reach into the home indicator -- the
+     reason the inset is respected at all. max(), so a device reporting 0 is
+     not given a negative. */
+  padding-bottom: max(calc(env(safe-area-inset-bottom) - 8px), 0px);
+}
+.tabitem {
+  appearance: none;
+  border: 0;
+  background: none;
+  color: var(--ink-2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 46px;
+  padding: 6px 2px 2px;
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.tabitem svg {
+  width: 24px; height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tabitem svg .fill { fill: currentColor; stroke: none; }
+.tabitem.on { color: var(--accent); }
+.tabitem.on span { font-weight: 600; }
+
+/* ── pull to refresh ─────────────────────────────────────────────────────── */
+
+.ptr {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 6px);
+  left: 0; right: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  z-index: 5;
+}
+.ptr i {
+  display: block;
+  width: 22px; height: 22px;
+  border-radius: var(--r-pill);
+  border: 2px solid var(--mark);
+  border-top-color: var(--accent);
+}
+.ptr.spin i { animation: spin 0.7s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ── section heads ───────────────────────────────────────────────────────── */
+
+.sechead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 30px 0 12px;
+}
+.sechead h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink-2);
+  letter-spacing: -0.005em;
+}
+/* Right-hand text is quiet by default. Only something that actually navigates
+   takes the accent, so the accent never promises a tap that does not exist. */
+.sechead .aside { font-size: 13.5px; color: var(--ink-2); font-weight: 500; }
+.sechead button.aside {
+  appearance: none; border: 0; background: none;
+  color: var(--accent); font-size: 14px; font-weight: 500;
+  cursor: pointer;
+  /* 44x44 is the floor scripts/a11y.mjs asserts. The padding buys the target
+     and the matching negative margin gives it back to the layout, so the label
+     still sits on the section head's baseline. */
+  display: inline-flex; align-items: center; justify-content: flex-end;
+  min-width: 44px; min-height: 44px;
+  padding: 12px 2px 12px 14px;
+  margin: -12px -2px -12px 0;
+}
+
+/* ── card ────────────────────────────────────────────────────────────────── */
+
+/* Defined by a hairline and a fill change, never by a shadow. The previous
+   build put a two-layer 16px shadow under every card and every tile, which is
+   most of why it read as a web dashboard. */
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  padding: 16px;
+}
+.card.flush { padding: 0; overflow: hidden; }
+.card + .card { margin-top: 8px; }
+
+.lede { font-size: 16px; line-height: 1.45; margin: 0 0 12px; }
+.lede:last-child { margin-bottom: 0; }
+.lede b { font-weight: 600; }
+.lede b.up { color: var(--warn); }
+.lede b.ok { color: var(--accent); }
+
+.sub {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink-2);
+  margin: 10px 0 0;
+}
+.foot { font-size: 13.5px; line-height: 1.5; color: var(--ink-2); margin: 10px 2px 0; }
+
+.meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 14px;
+  color: var(--ink-2);
+}
+.meta strong { color: var(--ink); font-weight: 600; }
+
+/* ── dial ────────────────────────────────────────────────────────────────── */
+
+/* Widened slightly (68vw -> 74vw) so the arc opening itself has more room --
+   the figure was crowding the stroke on wider digit combinations (763 nearly
+   touched it) at the old width, and a bigger arc gives the number more space
+   without a font change alone having to do all the work. */
+.dial { position: relative; width: 232px; max-width: 74vw; margin: 6px auto 0; }
+.dial svg { width: 100%; height: auto; display: block; }
+.dial .track { fill: none; stroke: var(--sunk); stroke-width: 13; stroke-linecap: round; }
+.dial .fill {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 13;
+  stroke-linecap: round;
+  transition: stroke-dasharray 0.4s ease-out;
+}
+.dial.over .fill { stroke: var(--overspend); }
+
+/* The ring is not a full circle -- the path's two ends sit at viewBox y=126,
+   which is near the BOTTOM of the 8..138 range, not the top. So the visible
+   gap in the stroke (the pair of rounded caps) is at the BOTTOM of the ring,
+   around css y=266 in a 114..281.5 container, and the dome of blue that reads
+   as "the top of the circle" is stroke, not empty space -- 34% still left the
+   label ending 27px above that gap, which is the dead space being flagged.
+   50% puts the label's bottom at the gap itself, so "left today" sits right
+   where the ring's own opening starts rather than floating above it. Checked
+   against the path's actual rendered endpoint, not estimated from the viewBox
+   numbers alone -- getPointAtLength on .track, converted through the same
+   scale the SVG renders at. */
+.dialmid {
+  position: absolute;
+  left: 0; right: 0;
+  top: 50%;
+  text-align: center;
+  pointer-events: none;
+}
+/* Sizing this is two competing constraints, not one. Too big and wide digits
+   (7-6-3, no thin 1s) reach the arc's inner stroke -- the original bug. Too
+   small and the number reads as lost inside a ring built for something bigger,
+   with dead space sitting below the label that the first fix left behind
+   because it cut the font without ever re-touching the block's position.
+   clamp(38, 11.5vw, 44) was the too-big end; clamp(32, 9.5vw, 38) swung to the
+   too-small end. This sits between them, verified against the same ₹763 and
+   ₹2,214 cases both directions were checked against. */
+.dialfig {
+  display: block;
+  font-size: clamp(36px, 10.5vw, 41px);
+  font-weight: 700;
+  letter-spacing: -0.038em;
+  line-height: 1;
+}
+.diallabel { display: block; font-size: 14px; color: var(--ink-2); margin-top: 7px; }
+.dialfoot { text-align: center; font-size: 13px; color: var(--ink-2); margin: -4px 0 0; }
+
+.verdict {
+  text-align: center;
+  font-size: 15px;
+  line-height: 1.42;
+  margin: 16px auto 0;
+  max-width: 21rem;
+}
+.verdict b { font-weight: 600; color: var(--accent); }
+.verdict b.up { color: var(--warn); }
+
+/* ── week strip ──────────────────────────────────────────────────────────── */
+
+.weekstrip { display: flex; gap: 4px; align-items: flex-end; margin: 2px 0 12px; }
+.wday {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.wwell {
+  width: 100%;
+  height: 56px;
+  position: relative;
+  background: var(--sunk);
+  border-radius: 6px;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+}
+.wbar { width: 100%; background: var(--accent); border-radius: 5px 5px 0 0; }
+.wbar.over { background: var(--overspend); }
+/* That day's own allowance. Absolutely positioned, so it paints above the bar
+   and an over-day stays legible as "the bar passed the line". */
+.wmark {
+  position: absolute;
+  left: 2px; right: 2px;
+  height: 0;
+  border-top: 1.5px dashed var(--mark);
+}
+.wlabel { font-size: 11.5px; color: var(--ink-2); font-weight: 500; }
+.wday.now .wlabel { color: var(--ink); font-weight: 700; }
+.wday.now .wwell { outline: 1.5px solid var(--ink); outline-offset: 1.5px; }
+
+/* ── bars and tracks ─────────────────────────────────────────────────────── */
+
+.bar {
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--sunk);
+  overflow: hidden;
+  margin: 10px 0 8px;
+}
+.bar.tall { height: 22px; border-radius: 8px; }
+/* No radius on the fill: the track is rounded and clips it, and a 99px radius
+   on the fill itself turns 2.5% into a floating dot when the width is smaller
+   than the height. */
+.bar i { display: block; height: 100%; background: var(--accent); }
+.bar i.over { background: var(--overspend); }
+.bar i.quiet { background: var(--mark); }
+
+.trackrow + .trackrow { margin-top: 14px; }
+.trackrow .lab {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--ink-2);
+  margin-bottom: 6px;
+}
+.trackrow .bar { margin: 0; }
+
+/* ── spectrum + category rows ────────────────────────────────────────────── */
+
+.spectrum {
+  display: flex;
+  gap: 2px;
+  height: 10px;
+  border-radius: var(--r-pill);
+  overflow: hidden;
+  background: var(--sunk);
+}
+.spectrum.tall { height: 14px; }
+.spectrum i { display: block; min-width: 3px; }
+
+.catlist { list-style: none; margin: 6px 0 0; padding: 0; }
+.catrow {
+  display: grid;
+  grid-template-columns: 10px 1fr auto;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 0;
+  padding: 11px 0;
+  min-height: 44px;
+  cursor: pointer;
+}
+.catlist li + li .catrow { border-top: 1px solid var(--line); }
+.cdot { width: 10px; height: 10px; border-radius: 3px; }
+.cname { display: block; font-size: 15px; font-weight: 500; }
+.cmeta { display: block; font-size: 12.5px; color: var(--ink-2); margin-top: 1px; }
+.cval { font-size: 15px; font-weight: 600; text-align: right; white-space: nowrap; }
+.cval small { display: block; font-size: 12px; font-weight: 400; color: var(--ink-2); }
+.cval.up { color: var(--warn); }
+.cval.ok { color: var(--accent); }
+
+/* ── transaction feed ────────────────────────────────────────────────────── */
+
+/* Sticky date headers on one continuous list, rather than a card per day. The
+   day total sits in secondary ink because it is orientation, not something you
+   act on. */
+.datehead {
+  position: sticky;
+  top: calc(env(safe-area-inset-top) + 44px);
+  z-index: 4;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 -20px;
+  padding: 14px 20px 7px;
+  background: var(--bg);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.datehead .total { font-weight: 600; }
+
+.txn {
+  display: grid;
+  grid-template-columns: 36px 1fr auto;
+  gap: 12px;
+  align-items: center;
+  /* 100% plus both gutters, and both halves are needed.
+
+     Under border-box, width: 100% resolves against the container's CONTENT
+     width, so with the negative margins below the row began at the screen edge
+     and stopped 40px short of it -- a grey strip down the right of every
+     transaction, against date headers that reached the edge because they never
+     set a width at all. And width: auto does not fix it: a button shrinks to fit
+     even as a grid, which collapsed the row to its content.
+
+     The 40px is the .page gutter doubled. If that padding changes, this changes
+     with it -- and so does the -20px margin below. */
+  width: calc(100% + 40px);
+  text-align: left;
+  margin: 0 -20px;
+  padding: 11px 20px;
+  min-height: 60px;
+  background: var(--card);
+  border: 0;
+  border-top: 1px solid var(--line);
+  cursor: pointer;
+}
+.txn:first-of-type { border-top: 1px solid var(--line); }
+.txn:active { background: var(--sunk); }
+/* The feed is full-bleed on Spending and inset inside a card on Today, so the
+   negative gutters come back off when it sits in one. */
+.card .txn { margin: 0; padding-left: 16px; padding-right: 16px; }
+
+/* The well is the category's own hue at low opacity, painted from currentColor
+   rather than mixed per category, so one rule covers every hue and both themes. */
+.glyph {
+  position: relative;
+  width: 36px; height: 36px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+}
+.glyph::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: currentColor;
+  opacity: 0.13;
+}
+@media (prefers-color-scheme: dark) {
+  .glyph::before { opacity: 0.19; }
+}
+.glyph svg {
+  position: relative;
+  width: 19px; height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.glyph svg .fill { fill: currentColor; stroke: none; }
+.glyph.lg { width: 44px; height: 44px; border-radius: 14px; }
+.glyph.lg svg { width: 23px; height: 23px; }
+
+.tname { display: block; font-size: 15.5px; font-weight: 500; letter-spacing: -0.005em; }
+.tmeta { display: block; font-size: 12.5px; color: var(--ink-2); margin-top: 1px; }
+/* Amount in plain ink. Painting every debit red made colour carry no
+   information at all — almost every row is a debit — while the two rows that
+   ARE different got no emphasis. Now only those two are tinted. */
+.tamt { font-size: 15.5px; font-weight: 600; text-align: right; white-space: nowrap; }
+.tamt.credit { color: var(--accent); }
+.tamt.fixed { color: var(--ink-2); font-weight: 500; }
+
+/* A date is not a label, so it does not get the label's uppercase treatment. */
+.chip.date { text-transform: none; letter-spacing: 0.01em; }
+.chip {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+  background: var(--sunk);
+  border-radius: 5px;
+  padding: 2px 5px;
+  margin-left: 6px;
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+
+/* ── search and filters ──────────────────────────────────────────────────── */
+
+.search { position: relative; margin: 4px 0 12px; }
+.search svg {
+  position: absolute;
+  left: 13px; top: 50%;
+  transform: translateY(-50%);
+  width: 17px; height: 17px;
+  fill: none;
+  stroke: var(--ink-2);
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+.search input {
+  width: 100%;
+  min-height: 44px;
+  padding: 11px 40px 11px 38px;
+  background: var(--sunk);
+  color: var(--ink);
+  border: 1px solid transparent;
+  border-radius: var(--r-ctl);
+  font-size: 16px; /* 16px or Safari zooms the viewport on focus */
+  font-weight: 500;
+}
+.search input::placeholder { color: var(--ink-2); }
+.search input:focus { outline: 0; border-color: var(--accent); background: var(--card); }
+.search .clear {
+  position: absolute;
+  right: 4px; top: 50%;
+  transform: translateY(-50%);
+  width: 36px; height: 36px;
+  border: 0; background: none;
+  color: var(--ink-2);
+  display: grid; place-items: center;
+  cursor: pointer;
+}
+.search .clear svg { position: static; transform: none; width: 15px; height: 15px; }
+
+.chiprow {
+  display: flex;
+  gap: 7px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin: 0 -20px;
+  padding: 2px 20px 4px;
+  /* The browser owns the horizontal axis here and nothing else may claim it.
+     Inside a sheet this row sits on top of a drag-to-dismiss handler that only
+     watched dy, so swiping across the categories dragged the sheet down by
+     whatever vertical wobble the thumb happened to add. pan-x is half the fix;
+     the other half is the axis lock in Sheet.tsx, because touch-action cannot
+     stop a React handler from reading the same touches. */
+  touch-action: pan-x;
+}
+.chiprow::-webkit-scrollbar { display: none; }
+.fchip {
+  flex: none;
+  appearance: none;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--ink-2);
+  border-radius: var(--r-pill);
+  padding: 0 15px;
+  min-width: 44px;
+  min-height: 44px;   /* thumb-sized, per the same floor as everything else */
+  cursor: pointer;
+}
+.fchip.on { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+
+.summaryline { font-size: 13px; color: var(--ink-2); margin: 12px 0 0; }
+
+/* ── charts ──────────────────────────────────────────────────────────────── */
+
+.chartbox { position: relative; }
+.chart { width: 100%; height: auto; display: block; touch-action: pan-y; }
+.chart .grid { stroke: var(--grid); stroke-width: 1; }
+.chart .axis { font-size: 10px; fill: var(--ink-2); }
+.chart .axis.end { text-anchor: end; }
+.chart .axis.mid { text-anchor: middle; }
+.chart .axis.now { fill: var(--ink); font-weight: 700; }
+.chart .axis.ahead { opacity: 0.5; }
+
+.chart .bar-under { fill: var(--accent); }
+.chart .bar-over  { fill: var(--overspend); }
+.chart .bar-live  { fill: var(--mark); }
+.chart .baseline  { stroke: var(--ink); stroke-width: 1.6; opacity: 0.42; fill: none; }
+
+.chart .area   { fill: var(--accent); opacity: 0.14; }
+/* Being behind fills a much larger region than being ahead, so it gets a
+   lighter wash. Otherwise the state the maths treats as self-correcting is the
+   loudest thing on the screen. */
+.chart .area.over { fill: var(--overspend); opacity: 0.10; }
+.chart .line   { fill: none; stroke: var(--accent); stroke-width: 2.4;
+                 stroke-linejoin: round; stroke-linecap: round; }
+.chart .line.over { stroke: var(--overspend); }
+.chart .proj   { fill: none; stroke: var(--ink-2); stroke-width: 1.6;
+                 stroke-dasharray: 3 4; }
+.chart .pt     { fill: var(--accent); }
+.chart .pt.over { fill: var(--overspend); }
+.chart .nowline { stroke: var(--mark); stroke-width: 1; stroke-dasharray: 2 3; }
+.chart .allowline {
+  fill: none; stroke: var(--ink); stroke-width: 2;
+  stroke-linejoin: round; stroke-linecap: round; opacity: 0.45;
+}
+.chart .allowdot { fill: var(--ink); opacity: 0.45; }
+.chart .sel { stroke: var(--ink); stroke-width: 1.5; opacity: 0.35; }
+
+.legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ink-2);
+  margin-top: 10px;
+}
+.legend span { display: flex; align-items: center; gap: 6px; }
+.legend i { width: 12px; height: 3px; border-radius: 2px; flex: none; }
+.legend i.under { background: var(--accent); }
+.legend i.over { background: var(--overspend); }
+.legend i.quiet { background: var(--ink-2); }
+
+/* Tap-to-select, not hover. The previous charts bound onMouseEnter only, so on
+   the device this app is built for the detail layer effectively did not exist.
+   Selection persists until you tap elsewhere. */
+.readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--ink-2);
+  min-height: 22px;
+}
+.readout strong { color: var(--ink); font-weight: 600; }
+.readout .up { color: var(--warn); }
+.readout .ok { color: var(--accent); }
+
+/* ── ledger rows ─────────────────────────────────────────────────────────── */
+
+.lrow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 11px 0;
+  font-size: 15px;
+}
+.lrow + .lrow { border-top: 1px solid var(--line); }
+.lrow .k { color: var(--ink-2); min-width: 0; }
+.lrow .v { font-weight: 600; white-space: nowrap; }
+.lrow.total { border-top: 1.5px solid var(--ink); }
+.lrow.total .k { color: var(--ink); font-weight: 600; }
+.lrow.total .v { font-weight: 700; }
+
+.prow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 0;
+  padding: 13px 0;
+  min-height: 48px;
+  font-size: 16px;
+  color: inherit;
+}
+.prow + .prow { border-top: 1px solid var(--line); }
+button.prow { cursor: pointer; }
+.prow .v { font-weight: 600; white-space: nowrap; }
+/* Value and chevron are one unit at the trailing edge; without this the
+   chevron wrapped under the amount on a row carrying a chip. */
+.prow .trail { display: flex; align-items: center; gap: 8px; flex: none; }
+.prow .go { color: var(--mark); display: grid; place-items: center; }
+.prow .go svg { width: 15px; height: 15px; fill: none; stroke: currentColor;
+                stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round;
+                display: block; }
+
+/* ── figures ─────────────────────────────────────────────────────────────── */
+
+.hero { padding: 12px 0 6px; }
+.herolead { font-size: 15px; color: var(--ink-2); margin: 0 0 4px; }
+.herofig {
+  margin: 0;
+  font-size: clamp(36px, 10.5vw, 42px);
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  line-height: 1.02;
+}
+.herosub { font-size: 16px; margin: 8px 0 0; }
+.herosub b { font-weight: 600; color: var(--accent); }
+.herosub b.short { color: var(--warn); }
+
+.bigfig { font-size: 32px; font-weight: 700; letter-spacing: -0.03em; margin: 0; }
+.biglabel { font-size: 14px; color: var(--ink-2); margin: 2px 0 0; }
+
+/* ── disclosure ──────────────────────────────────────────────────────────── */
+
+.disclose {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  background: none;
+  border: 0;
+  border-top: 1px solid var(--line);
+  color: var(--accent);
+  font-size: 14.5px;
+  font-weight: 500;
+  text-align: left;
+  padding: 14px 0 2px;
+  margin-top: 14px;
+  min-height: 44px;
+  cursor: pointer;
+}
+.disclose.bare { border-top: 0; margin-top: 0; padding-top: 2px; }
+.disclose svg {
+  flex: none;
+  width: 16px; height: 16px;
+  fill: none; stroke: currentColor;
+  stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+  transition: transform 0.18s ease-out;
+}
+.disclose[aria-expanded="true"] svg { transform: rotate(180deg); }
+.disclosed { padding-top: 4px; }
+
+/* ── sheet ───────────────────────────────────────────────────────────────── */
+
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: var(--scrim);
+  border: 0;
+  padding: 0;
+  animation: fade 0.2s ease-out;
+}
+@keyframes fade { from { opacity: 0; } }
+
+.sheet {
+  position: fixed;
+  left: 0; right: 0; bottom: 0;
+  z-index: 41;
+  max-height: 88dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--card);
+  border-radius: 22px 22px 0 0;
+  box-shadow: var(--sheet-shadow);
+  padding: 10px 20px calc(28px + env(safe-area-inset-bottom));
+  animation: rise 0.26s cubic-bezier(0.32, 0.72, 0, 1);
+}
+@keyframes rise { from { transform: translateY(100%); } }
+.sheet .inner { max-width: 30rem; margin: 0 auto; }
+
+.grab {
+  width: 36px; height: 4px;
+  border-radius: var(--r-pill);
+  background: var(--mark);
+  opacity: 0.6;
+  margin: 0 auto 16px;
+}
+.sheettitle { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+.sheetsub { font-size: 14px; color: var(--ink-2); margin: 2px 0 0; }
+
+.srow {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 11px 0;
+  font-size: 15px;
+  border-top: 1px solid var(--line);
+}
+.srow .k { color: var(--ink-2); }
+.srow .v { font-weight: 500; text-align: right; }
+
+.why {
+  background: var(--accent-w);
+  border-radius: var(--r-ctl);
+  padding: 12px 14px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  margin-top: 16px;
+}
+
+/* What this will do, as three named figures rather than a sentence about them.
+   The prose said the same thing and made the reader extract it: "your balance
+   rises and your allowance does not move" is two facts in a clause each, and the
+   third -- what happens to the Splitwise position -- was usually left out
+   because the sentence was already long. */
+.effects {
+  background: var(--accent-w);
+  border-radius: var(--r-ctl);
+  padding: 4px 14px 6px;
+  margin-top: 16px;
+}
+.effects .erow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 8px 0;
+  font-size: 14px;
+}
+.effects .erow + .erow { border-top: 1px solid var(--line); }
+.effects .k { color: var(--ink-2); }
+.effects .v { font-weight: 600; text-align: right; }
+/* No hue on the values. A falling balance is not a warning and a rising one is
+   not praise -- amber is for over budget [rule 3] and would read as both. */
+.effects .v.nil { font-weight: 500; color: var(--ink-2); }
+
+/* ── controls ────────────────────────────────────────────────────────────── */
+
+.label { display: block; margin: 14px 0 6px; color: var(--ink-2); font-size: 13px; font-weight: 500; }
+
+.input {
+  width: 100%;
+  min-height: 48px;
+  padding: 13px 15px;
+  background: var(--sunk);
+  color: var(--ink);
+  border: 1px solid transparent;
+  border-radius: var(--r-ctl);
+  font-size: 16px;
+  font-weight: 500;
+}
+.input.big { font-size: 22px; font-weight: 600; }
+
+/* iOS renders a date input as a tappable value that opens a wheel picker, and
+   centres that value inside the field -- so "When" sits centred while Amount and
+   Note above it sit left, which is what reads as the field spilling sideways.
+   Neither engine available here reproduces it: Chromium draws a real text field
+   with a picker glyph, and desktop WebKit left-aligns already, verified with
+   these rules forcibly reverted. So this is applied from the known remedy and
+   has NOT been observed to work. If it is still centred on the device, the next
+   thing to try is a text input with a date keyboard rather than type="date".
+
+   text-align on the element AND on the shadow value node, because iOS has used
+   both across versions. appearance:none drops the intrinsic sizing that makes
+   the field refuse to shrink; min-width:0 lets it shrink inside its container. */
+.input[type="date"] {
+  -webkit-appearance: none;
+  appearance: none;
+  min-width: 0;
+  text-align: left;
+}
+.input[type="date"]::-webkit-date-and-time-value {
+  text-align: left;
+  margin: 0;
+  min-width: 0;
+}
+/* type="time" is new with the Commitments/Income sheets and never got the same
+   treatment as type="date" above -- same intrinsic-sizing refusal to shrink,
+   same fix. Without min-width:0 the field held its native width regardless of
+   the flex/grid column it sat in, pushing the row wider than the sheet and
+   making the whole page pan left-right to reach it. */
+.input[type="time"] {
+  -webkit-appearance: none;
+  appearance: none;
+  min-width: 0;
+  text-align: left;
+}
+.input[type="time"]::-webkit-date-and-time-value {
+  text-align: left;
+  margin: 0;
+  min-width: 0;
+}
+.input:focus { outline: 0; border-color: var(--accent); background: var(--card); }
+
+.btn {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  padding: 14px 18px;
+  background: var(--accent);
+  color: #fff;
+  border: 0;
+  border-radius: 13px;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+  margin-top: 18px;
+}
+.btn:disabled { opacity: 0.45; cursor: default; }
+.btn.slim { width: auto; min-width: 9rem; margin: 16px auto 0; }
+.btn.quiet { background: none; color: var(--error); border: 1px solid var(--line); }
+/* Neutral secondary. `quiet` is garnet and means destructive, so it cannot carry
+   an ordinary second action -- garnet is for a failed save and nothing else.
+   This was three inline style objects saying the same thing before it had a name. */
+.btn.second { background: var(--sunk); color: var(--ink); }
+/* Two stacked actions read as one pair rather than two decisions. */
+.btn + .btn.second { margin-top: 10px; }
+
+/* Today's pair, coloured by request rather than by the rule above them.
+
+   .btn.spend reuses --error for a control pressed constantly, which is the
+   opposite of what the CSS header says garnet is for -- "a failed save or a
+   value that will not parse, and for nothing else". Garnet stops meaning
+   "something went wrong" the moment it also means "log an expense": the one
+   colour in the palette that was reserved for alarm now fires on the single
+   most-routine tap in the app. Left as a plain override rather than folded into
+   .btn.quiet, so the destructive semantic there is not the thing that drifts.
+
+   .btn.credit reuses --accent, which already carries every other primary
+   action, the dial, and "under baseline" -- so blue stops being exclusive to
+   "the one thing to press" and becomes "money", full stop. Lower-risk than the
+   red change: --accent was never claimed as single-purpose the way --error was. */
+/* A darker red than --error itself -- garnet read as pinkish against a full
+   48px block at this saturation. Deepened rather than desaturated, so it stays
+   readable as "red" instead of drifting toward brown. Kept off --error so
+   error copy elsewhere is untouched by this. */
+.btn.spend { background: #7A0026; }
+.btn.credit { background: var(--accent); color: #fff; }
+.btn + .btn.credit { margin-top: 10px; }
+
+/* ── states ──────────────────────────────────────────────────────────────── */
+
+.sk { background: var(--sunk); border-radius: 8px; }
+.sk.line { height: 13px; }
+@media (prefers-reduced-motion: no-preference) {
+  .sk { animation: pulse 1.5s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: 0.55; } }
+}
+
+.empty {
+  padding: 44px 20px;
+  text-align: center;
+  color: var(--ink-2);
+  font-size: 15px;
+}
+.err { color: var(--error); }
+.muted { color: var(--ink-2); }
+
+.notice {
+  border-radius: var(--r-ctl);
+  padding: 12px 14px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  margin-top: 12px;
+}
+.notice.warn { background: var(--warn-w); color: var(--ink); }
+
+/* ── auth ────────────────────────────────────────────────────────────────── */
+
+.authwrap {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+.authcard { width: 100%; max-width: 22rem; }
+.authcard h1 {
+  margin: 0 0 4px;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.028em;
+}
+.authcard .tag { color: var(--ink-2); font-size: 15px; margin: 0 0 24px; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+/* ── add / settle sheets ─────────────────────────────────────────────────── */
+
+/* A category chip carries its own hue as a dot. The name still does the
+   identifying — colour never carries it alone [invariant: catColor]. */
+.fchip.cat { display: inline-flex; align-items: center; gap: 7px; }
+.catdot { width: 9px; height: 9px; border-radius: 3px; flex: none; }
+.fchip.cat.on .catdot { outline: 1.5px solid var(--bg); }
+
+/* Two mutually exclusive answers, both visible. A select would hide the option
+   you are not on, and the whole point of this control is that "someone else
+   paid" is discoverable — it is the case nobody thinks to look for. */
+.segmented {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 4px;
+  background: var(--sunk);
+  border-radius: var(--r-ctl);
+  padding: 4px;
+}
+.segmented button {
+  appearance: none;
+  border: 0;
+  background: none;
+  color: var(--ink-2);
+  font-size: 15px;
+  font-weight: 500;
+  min-height: 44px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.segmented button.on {
+  background: var(--card);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(12, 18, 26, 0.10);
+}
+
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 16px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--ink);
+  font-size: 15px;
+  text-align: left;
+  cursor: pointer;
+}
+.toggle .box {
+  flex: none;
+  width: 22px; height: 22px;
+  border-radius: 7px;
+  border: 1.5px solid var(--mark);
+  background: var(--card);
+}
+.toggle .box.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  /* Tick drawn in the border box rather than as a glyph, so it needs no icon
+     font and stays crisp at any scale. */
+  background-image: linear-gradient(45deg, transparent 44%, #fff 44%, #fff 56%, transparent 56%),
+                    linear-gradient(-45deg, transparent 62%, #fff 62%, #fff 74%, transparent 74%);
+  background-size: 60% 60%, 60% 60%;
+  background-position: 58% 62%, 34% 52%;
+  background-repeat: no-repeat;
+}
+
+/* Floating add button. Sits above the tab bar, clear of the home indicator. */
+.fab {
+  position: fixed;
+  right: 20px;
+  bottom: calc(72px + env(safe-area-inset-bottom));
+  z-index: 21;
+  width: 52px; height: 52px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgba(0, 77, 152, 0.32);
+}
+.fab svg {
+  width: 24px; height: 24px;
+  fill: none; stroke: currentColor;
+  stroke-width: 2.2; stroke-linecap: round;
+}
