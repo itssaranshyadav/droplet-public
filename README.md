@@ -2,22 +2,22 @@
 
 ## Why I Made This
 
-I was spending money like caveman discovering fire. No system, no plan, just "ooga booga buy coffee." My bank account was screaming.
+I was spending money like caveman discovering fire. No system, no plan, just "ooga booga buy meghana biryani." My account was screaming.
 
-So I built Droplet—a way to track where money goes and make sure I don't go broke before the end of the month.
+So I built Droplet, a way to track where money goes and make sure I don't go broke before the end of the month and also save a certain amount by end of my intern, you know, first time money shenanigans :-)
 
 ## How I Made It
 
 **The Simple Version:**
 - iPhone Shortcut: Log expense in 10 seconds (no time to think, just tap)
-- Backend (Postgres + Supabase): Stores money, does math
-- React App: Shows me how much I can still spend this week
+- Backend (Postgres + Supabase): Stores money numbers, does math
+- React Web App (I didn't mac at that time, Xcode requires mac only): Shows me how much I can still spend this week
 
 **The Complicated Version:**
-- 24 database migrations (turns out money is hard)
+- 24 database migrations (turns out keeping check on money is hard while trying to figure out BLR)
 - 73 regression tests (to make sure math doesn't lie)
-- Splits bills with friends (because real life is messy)
-- Auto-posts rent every month (so I don't "forget" it exists)
+- Splits bills with friends (because real life is messy, and it's complicated when you have 15 of them, and you keep on making new friends)
+- Auto-posts rent every month (so I don't "forget" it exists, and why do it yourself, full on automation)
 
 ## What It Does
 
@@ -29,7 +29,7 @@ So I built Droplet—a way to track where money goes and make sure I don't go br
 ## The Stack
 
 - **Frontend**: React (runs on web)
-- **Backend**: PostgreSQL + Supabase (database does the hard math)
+- **Backend**: PostgreSQL + Supabase (database does the hard math, google sheets are for children)
 - **Mobile**: iPhone Shortcut (10 seconds, no friction)
 - **Magic**: pg_cron inside database (rent posts itself)
 
@@ -56,7 +56,7 @@ Needs Supabase. See `docs/` for how.
 
 - `supabase/migrations/` — How I evolved the schema as I understood the problem
 - `supabase/tests/regression.sql` — How I proved it works
-- `CLAUDE.md` — Why I made weird decisions
+- `LLM.md` — Why I made weird decisions
 - `docs/PRD.md` — The full story
 
 ## License
