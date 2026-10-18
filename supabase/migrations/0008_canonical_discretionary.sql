@@ -5,12 +5,12 @@
 -- and v_goal_projection. An adversarial pass found all three disagreeing on the same
 -- rows:
 --
---   * A refund of a COMMITTED item (the cancelled flight) injected -10,000.00 of
+--   * A refund of a COMMITTED item (the cancelled flight) injected -20,000.00 of
 --     phantom underspend into v_discretionary_monthly. [FIX-9] added the
 --     refund-parent check to the weekly view only -- the same shape of miss as
 --     [FIX-5], where the IST cast also landed in the weekly view alone.
 --
---   * The same refund injected -10,000.00 into v_goal_projection, which had no
+--   * The same refund injected -20,000.00 into v_goal_projection, which had no
 --     refund-parent check at all.
 --
 --   * A Splitwise settlement credit -- a discretionary credit that is NOT a refund --

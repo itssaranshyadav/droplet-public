@@ -30,7 +30,7 @@
 -- whole horizon. A divergence in rupees is a defect; a divergence in paise is rounding.
 --
 -- Landing figure includes the Splitwise position because the goal's own derivation did:
--- PRD 6A counts the 3,232.00 receivable inside `available`. Excluding it here would
+-- PRD 6A counts the 6,464.00 receivable inside `available`. Excluding it here would
 -- report a shortfall against a target that was set assuming it.
 
 -- Idempotent, so this file can be re-applied to a database that already has the view

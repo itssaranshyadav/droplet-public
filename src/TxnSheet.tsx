@@ -1,7 +1,8 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { dmy, inrExact, istDate, istTime, mondayOf, num, weekday } from "./money";
-import { deleteTransaction, logTransaction, updateAmount, updateShare,
-         type GoalState, type Txn } from "./api";
+import { deleteCommittedPayment, deleteTransaction, fetchPaymentCommitment,
+         logTransaction, updateAmount, updateShare,
+         type GoalState, type PaymentCommitment, type Txn } from "./api";
 import { settlementReceived } from "./settle";
 import { Effects, Glyph, Icon } from "./Bits";
 import Sheet from "./Sheet";
@@ -40,10 +41,12 @@ export default function TxnSheet({ t, g, onClose, onSaved }: {
              (t.note && t.category_name ? t.category_name + " · " : "")
              + `${weekday(d)} ${dmy(d)}, ${istTime(t.occurred_at)}`
            }>
-      <div style={{ display: "flex", alignItems: "center", gap: 13, margin: "16px 0 4px" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 13, margin: "16px 0 4px" }}>
         <Glyph name={t.category_name} discretionary={t.is_discretionary} large />
-        <span style={{ marginLeft: "auto", fontSize: 22, fontWeight: 700, letterSpacing: "-0.02em" }}
-              className="num">
+        {/* Same hue as the row this opened from. The feed says which way the money
+            went and the detail must not say something else about the same figure. */}
+        <span style={{ marginLeft: "auto" }}
+              className={"num tamt lg " + (t.direction === "credit" ? "credit" : "debit")}>
           {t.direction === "credit" ? "+" : ""}{inrExact(amt)}
         </span>
       </div>
@@ -115,7 +118,8 @@ function explain(t: Txn, inHorizon: boolean): string | null {
       ? "Linked income. Recorded by hand against its own recurring rule — "
         + "income never auto-posts, only committed spend does. It was already "
         + "assumed to arrive, so logging it never touches your allowance."
-      : "Committed. It carries a schedule link and posted itself on its due date. "
+      : "Committed. It carries a schedule link"
+        + (t.source === "autopost" ? " and posted itself on its due date. " : ". ")
         + "Subtracted before the baseline was worked out, so it never reduces your "
         + "allowance.";
   }
@@ -199,6 +203,30 @@ function Correct({ t, onSaved, onGone }: {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  /* The commitment this payment belongs to, if any [0038]. undefined while it loads,
+     null when there is none to ask about, "failed" when it could not be read. A one-off
+     is three records and deleting the payment alone leaves the other two; a payment to
+     a schedule that posts itself (rent) has no such row, and a pot payment is just a
+     draw. */
+  const plannedId = t.recurring_rule_id ? null : t.planned_transaction_id;
+  const [commitment, setCommitment] = useState<PaymentCommitment | null | undefined | "failed">(
+    plannedId ? undefined : null);
+  useEffect(() => {
+    if (!plannedId) return;
+    let live = true;
+    void fetchPaymentCommitment(plannedId)
+      .then((c) => { if (live) setCommitment(c); })
+      .catch(() => { if (live) setCommitment("failed"); });
+    return () => { live = false; };
+  }, [plannedId]);
+  const found = commitment != null && commitment !== "failed" ? commitment : null;
+  const choosing = found !== null && !found.isPot && found.payments === 1;
+  /* Keeping it scheduled puts the row back as a plain payment of its planned amount,
+     and the planned row holds only the share. A payment that was split, or paid on
+     Splitwise from an item that cannot say so when it is posted again, would come back
+     as something else [0039]; for those the only route is cancel and add it again. */
+  const keepable = found !== null
+    && share === amt && (t.affects_balance || found.splitwisePayable);
 
   const a = Number(amount);
   const v = tracks ? a : Number(value);
@@ -228,11 +256,14 @@ function Correct({ t, onSaved, onGone }: {
     }
   }
 
-  async function remove() {
+  async function remove(cancel = false) {
     setBusy(true);
     setMsg(null);
     try {
-      await deleteTransaction(t.id);
+      // A payment that belongs to a scheduled item goes through the database function,
+      // which settles the commitment behind it in the same transaction [0038].
+      if (plannedId) await deleteCommittedPayment(t.id, cancel);
+      else await deleteTransaction(t.id);
       onSaved();
       onGone();
     } catch (err) {
@@ -298,11 +329,54 @@ function Correct({ t, onSaved, onGone }: {
             {tracks && (t.direction === "credit"
               ? " Income never auto-posts, so nothing was freed by logging this — "
                 + "deleting it just puts the occurrence back as unreceived in Income."
-              : " Its schedule has moved on, so it will not post again.")}
+              : t.recurring_rule_id
+                ? " Its schedule has moved on, so it will not post again. The "
+                  + "allowance is not told: if this payment never happened, that "
+                  + "needs a baseline change."
+                : "")}
           </p>
-          <button type="button" className="btn quiet" disabled={busy} onClick={remove}>
-            {busy ? "Deleting…" : "Yes, delete it"}
-          </button>
+          {commitment === undefined && <p className="sub">Checking what this belongs to…</p>}
+          {commitment === "failed" && (
+            <p className="foot err">
+              Could not check what this belongs to. Deleting it now will put the
+              commitment back on the pending list and leave the allowance as it is.
+            </p>
+          )}
+          {choosing && found ? (
+            <>
+              <p className="sub">
+                This is the payment for “{found.name}”. Deleting it alone would
+                leave that marked paid and your allowance still down for it.
+              </p>
+              <button type="button" className="btn quiet" disabled={busy}
+                      onClick={() => remove(true)}>
+                {busy ? "Deleting…" : "Delete and cancel it"}
+              </button>
+              <p className="sub">
+                {found.withinHorizon
+                  ? `Gives ${inrExact(found.heldMinor)} back — weekly baseline `
+                    + `${inrExact(found.oldBaseline)} → ${inrExact(found.newBaseline)}.`
+                  : "Nothing to give back to the allowance: it is past the goal date, or "
+                    + "none is left to spread it over."}
+              </p>
+              {keepable ? (
+                <button type="button" className="btn second" disabled={busy}
+                        onClick={() => remove(false)}>
+                  {busy ? "Deleting…" : "Delete, keep it scheduled"}
+                </button>
+              ) : (
+                <p className="sub">
+                  It was split or paid on Splitwise, so it cannot go back on the list
+                  as it was. Cancel it and add it again.
+                </p>
+              )}
+            </>
+          ) : commitment === undefined ? null : (
+            <button type="button" className="btn quiet" disabled={busy}
+                    onClick={() => remove(false)}>
+              {busy ? "Deleting…" : "Yes, delete it"}
+            </button>
+          )}
           <button type="button" className="btn second"
                   disabled={busy} onClick={() => setConfirming(false)}>Keep it</button>
         </>

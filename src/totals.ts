@@ -137,11 +137,18 @@ export function netByDay(rows: Txn[]): Map<string, number> {
 
 export type Mover = { name: string; now: number; prev: number; delta: number };
 
+/* Below this a "mover" is noise -- a category that happened to be bought on a
+   Tuesday. Exported because the screen states the threshold in words ("only moves
+   above ₹250 are listed") and a caption that names a number has to read the same
+   number the filter uses: the two were separate literals, which is one edit away
+   from the screen describing a rule it is not applying. */
+export const MOVER_MIN_MINOR = 25_000;
+
 export function categoryMovers(
   txns: Txn[],
   a: { from: string; to: string },
   b: { from: string; to: string },
-  minDeltaMinor = 25_000,
+  minDeltaMinor = MOVER_MIN_MINOR,
 ): Mover[] {
   const acc = new Map<string, { now: number; prev: number }>();
   const bump = (name: string, key: "now" | "prev", v: number) => {

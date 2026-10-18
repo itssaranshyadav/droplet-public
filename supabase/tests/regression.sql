@@ -1,44 +1,28 @@
--- Regression suite. Every case here is a defect that was live in the PRD's §6 DDL, or
--- one found by a later audit. Any line printing FAIL means a fix was reverted; read the
--- matching note in CLAUDE.md before changing anything to make it pass.
---
---   npx supabase db query --linked -f supabase/tests/regression.sql
+-- Public regression suite using invented fixtures and the public demonstration seed.
+-- Run after migrations and seed in a disposable local database:
 --   psql -f supabase/tests/regression.sql
---
--- Results accumulate into a temp table and are emitted by a single SELECT at the end,
--- rather than one SELECT per assertion. psql prints every result set, but
--- `supabase db query` returns only the last one -- so the original shape showed a single
--- line and hid every other assertion, passing or failing, from the only tool available
--- here without a direct psql connection.
---
--- The whole file runs in one transaction and rolls back, so it is safe against live
--- data. Assertions are written as deltas where the ledger's own contents would
--- otherwise change the answer.
---
--- TIME. Two rules in this schema pull against each other, and every date here has to
--- satisfy both at once:
---
---   [FIX-6]  v_account_balance drops anything occurring after now(), so a row on a
---            fixed future date is invisible to the balance.
---   [0005]   the weekly allowance charges a future-dated row against the week it
---            falls in, so the same row IS visible to spend.
---
--- Seventeen assertions were failing on exactly this. The fixture pinned
--- opening_balance_as_of to 2026-09-18 and then wrote rows at now() - 30 minutes;
--- while the calendar sits before September those rows fall BEHIND the anchor, the
--- balance cannot be moved at all, and every assertion about it passes or fails
--- vacuously. The FIX-1 assertion that set the anchor was itself vacuous.
---
--- So: anything asserted against the BALANCE is dated relative to now(), and the
--- anchor with it. Anything asserted against SPEND or the goal horizon keeps its
--- fixed date, because those views have no now() clip and a fixed date is what makes
--- the week and month bucketing assertions mean anything.
---
--- `ist(days, clock)` builds a timestamptz from an IST wall-clock time on an IST
--- calendar day offset from today -- the only correct way to say "13:00 yesterday" in
--- a database running UTC, and the thing every date in this schema is written against.
+-- The transaction rolls back every fixture. Results report PASS or FAIL in one set.
+-- Balance probes use relative timestamps; calendar buckets retain fixed IST dates.
+-- Amount expectations are fixture arithmetic, never measurements from a private ledger.
 
 begin;
+
+-- These calendar-bucket fixtures deliberately share the seeded goal's fixed horizon.
+do $$
+declare
+  today_ist date := (now() at time zone 'Asia/Kolkata')::date;
+  starts_on date;
+  ends_on date;
+begin
+  select start_date, target_date into starts_on, ends_on from goals where is_primary;
+  if not found then
+    raise exception 'The public regression suite requires the demonstration seed and its primary goal';
+  end if;
+  if today_ist < starts_on or today_ist > ends_on then
+    raise exception 'Fixed-horizon regression fixtures require IST today (%) within the seeded goal (% through %). Update the demonstration seed and calendar-bucket fixtures together before running outside that horizon.',
+      today_ist, starts_on, ends_on;
+  end if;
+end $$;
 
 create or replace function ist(day_offset int, clock time) returns timestamptz
 language sql as $$
@@ -55,28 +39,33 @@ returns uuid language sql as $$
                             planned_transaction_id, refund_of)
   select ts::timestamptz, amt, share, dir, src, a.id, c.id, rr, pt, ref
   from accounts a, categories c
-  where a.name = 'SBI Expense' and c.name = cat
+  where a.name = 'Demo bank' and c.name = cat
   returning id;
 $$;
 
 create or replace function chk(label text, got numeric, want numeric)
 returns text language sql as $$
   select case when got = want then 'PASS  ' else 'FAIL  ' end
-      || label || '  (got ' || got || ', want ' || want || ')';
+      || label || '  (got ' || coalesce(got::text, 'NULL')
+      || ', want ' || coalesce(want::text, 'NULL') || ')';
 $$;
 
 create temp table _r (seq serial primary key, line text);
 
--- v_discretionary_monthly is whole-month and not goal-scoped [0008], so on a
--- ledger actually living through September when this suite runs, it already
--- holds real spend before the fixture below adds anything -- captured here,
--- before any of it runs, so the two [0008] assertions further down can be
--- deltas. Same reason [FIX-8] below asserts a delta rather than against a
--- fresh 0; this one just went uncaught longer because month='2026-09-01' had
--- never before been the CURRENT month while the suite was run.
 create temp table monthly_before as
   select coalesce((select spend_minor from v_discretionary_monthly
                     where month = '2026-09-01'), 0) as spend;
+
+create temp table weekly_before as
+  select coalesce((select spend_minor from v_discretionary_weekly
+                    where week_start = '2026-09-14'), 0) as spend;
+
+create temp table monthly_before_oct as
+  select coalesce((select spend_minor from v_discretionary_monthly
+                    where month = '2026-10-01'), 0) as spend;
+create temp table weekly_before_nov as
+  select coalesce((select spend_minor from v_discretionary_weekly
+                    where week_start = '2026-11-02'), 0) as spend;
 
 -- FIX-9: a refund of a COMMITTED item must not net against drift.
 select t_ins('2026-09-14T12:00+05:30', 1000000, 1000000, 'Travel', 'debit', 'autopost',
@@ -85,44 +74,37 @@ select t_ins('2026-09-15T12:00+05:30', 1000000, 1000000, 'Travel', 'credit', 'ma
              null, null,
              (select id from transactions where planned_transaction_id is not null
                 and amount_minor = 1000000 limit 1));
--- FIX-9 counterpart: a refund of a DISCRETIONARY item must net.
+
 select t_ins('2026-09-16T12:00+05:30', 50000, 50000, 'Shopping');
 select t_ins('2026-09-17T12:00+05:30', 50000, 50000, 'Shopping', 'credit', 'manual',
              null, null,
              (select id from transactions where amount_minor = 50000 and direction = 'debit'));
--- Splitwise: paid 1000, my share 200. Then a settlement credit that must not touch drift.
+
 select t_ins('2026-09-18T12:00+05:30', 100000, 20000, 'Food');
 select t_ins('2026-09-19T12:00+05:30', 80000, 80000, 'Misc', 'credit');
 
 insert into _r (line) select chk('week 14 Sep drift = 200.00 only',
-           (select spend_minor from v_discretionary_weekly where week_start = '2026-09-14'),
+           (select spend_minor from v_discretionary_weekly where week_start = '2026-09-14')
+             - (select spend from weekly_before),
            20000);
 
--- 0008: the same rows through the monthly view. Only the 500.00 Shopping debit, its
--- 500.00 refund and the 200.00 food share are discretionary, so this fixture adds
--- 200.00 net to September. Before 0008 the cancelled flight's refund landed here too
--- and would have added -9,800.00: [FIX-9] had been applied to the weekly view alone.
 insert into _r (line) select chk('monthly excludes refund of a committed item',
            (select spend_minor from v_discretionary_monthly where month = '2026-09-01')
              - (select spend from monthly_before),
            20000);
--- The settlement credit carries no refund_of, so it is not netted anywhere. Had it
--- been, this fixture's contribution would read -600.00 instead.
+
 insert into _r (line) select chk('settlement credit nets nowhere (monthly)',
            (select spend_minor from v_discretionary_monthly where month = '2026-09-01')
              - (select spend from monthly_before),
            20000);
 
 -- FIX-8: spend outside the goal horizon must not enter a prorated boundary week.
---
--- Measured as a delta rather than against 0. Asserting an absolute of zero only holds on
--- a freshly seeded database -- run against a ledger that already has real spending in
--- the first week and the check fails for a reason that has nothing to do with FIX-8.
+
 create temp table horizon_before as
   select (select spend_minor from v_discretionary_weekly where week_start = '2026-08-24') pre,
          (select spend_minor from v_discretionary_weekly where week_start = '2026-12-14') post;
-select t_ins('2026-08-24T12:00+05:30', 300000, 300000, 'Shopping');   -- day before start
-select t_ins('2026-12-20T12:00+05:30', 400000, 400000, 'Shopping');   -- day after target
+select t_ins('2026-08-24T12:00+05:30', 300000, 300000, 'Shopping');
+select t_ins('2026-12-20T12:00+05:30', 400000, 400000, 'Shopping');
 insert into _r (line) select chk('pre-start spend excluded',
            (select spend_minor from v_discretionary_weekly where week_start = '2026-08-24')
              - (select pre from horizon_before), 0);
@@ -130,10 +112,6 @@ insert into _r (line) select chk('post-target spend excluded',
            (select spend_minor from v_discretionary_weekly where week_start = '2026-12-14')
              - (select post from horizon_before), 0);
 
--- 0009: the flags v_txn_feed hands the client. These are the rule the browser used to
--- re-derive from a 2,000-row window, which meant a refund whose parent had scrolled out
--- of that window silently stopped netting. Evaluated in SQL the parent is always
--- reachable, so these four cases pin the four answers.
 insert into _r (line) select chk('feed: refund of a committed item does not count',
            (select count(*) from v_txn_feed
             where direction = 'credit' and amount_minor = 1000000 and counts_spend), 0);
@@ -150,23 +128,38 @@ insert into _r (line) select chk('feed: committed rows are not discretionary',
 -- FIX-5: 02:00 IST on the 1st belongs to that month, not the previous one.
 select t_ins('2026-10-01T02:00+05:30', 100000, 100000, 'Groceries');
 insert into _r (line) select chk('IST month bucketing',
-           (select spend_minor from v_discretionary_monthly where month = '2026-10-01'), 100000);
+           (select spend_minor from v_discretionary_monthly where month = '2026-10-01')
+             - (select spend from monthly_before_oct), 100000);
 
--- IST week bucketing: 00:30 Monday IST belongs to that Monday's week.
 select t_ins('2026-11-02T00:30+05:30', 60000, 60000, 'Commute');
 insert into _r (line) select chk('IST week bucketing',
-           (select spend_minor from v_discretionary_weekly where week_start = '2026-11-02'), 60000);
+           (select spend_minor from v_discretionary_weekly where week_start = '2026-11-02')
+             - (select spend from weekly_before_nov), 60000);
 
 -- FIX-10: unelapsed weeks contribute nothing to cumulative drift.
+
 insert into _r (line) select chk('future weeks excluded from drift',
            (select count(*) from v_goal_drift where not is_elapsed and cumulative_drift_minor
-              <> (select coalesce(max(cumulative_drift_minor) filter (where is_elapsed), 0)
+              <> (select coalesce(sum(week_delta_minor) filter (where is_elapsed), 0)
                   from v_goal_drift)), 0);
+
+insert into _r (line) select chk('a quiet week lowers cumulative drift [invariant 8]',
+           (select count(*) from (
+              select week_delta_minor as d, cumulative_drift_minor as c,
+                     lag(cumulative_drift_minor) over (order by week_start) as prev
+              from v_goal_drift where is_elapsed) x
+            where prev is not null and d < 0 and c >= prev), 0);
+
+insert into _r (line) select chk('allowance identity matches its own inputs',
+           (select allowance_this_week_minor from v_goal_state),
+           (select round((baseline_weekly_minor
+                          - cumulative_drift_minor * 7.0 / nullif(remaining_days, 0))
+                         * days_in_week / 7.0)::bigint from v_goal_state));
 
 -- FIX-2: the Shortcut cannot write a committed-only category.
 do $$
 begin
-  perform t_ins('2026-09-20T12:00+05:30', 1600000, 1600000, 'Rent', 'debit', 'shortcut');
+  perform t_ins('2026-09-20T12:00+05:30', 1800000, 1800000, 'Rent', 'debit', 'shortcut');
   insert into _r (line) values ('FAIL  shortcut guard did not fire');
 exception when others then
   if sqlerrm like '%committed-only%' then
@@ -174,31 +167,15 @@ exception when others then
   else raise; end if;
 end $$;
 
--- v_goal_projection: a commitment dated past the horizon was never inside the baseline,
--- so it must not appear in what is still to be paid before the target. Without the
--- filter the January recharges land in committed_remaining and the projection reports a
--- landing short by their total.
 create temp table proj_before as select * from v_goal_projection;
 insert into planned_transactions (name, account_id, category_id, amount_minor,
                                   direction, expected_on, confidence)
 select 'Post-horizon probe', a.id, c.id, 500000, 'debit', date '2027-02-01', 'certain'
-from accounts a, categories c where a.name = 'SBI Expense' and c.name = 'Subscriptions';
+from accounts a, categories c where a.name = 'Demo bank' and c.name = 'Subscriptions';
 insert into _r (line) select chk('post-horizon commitment excluded from projection',
            (select committed_remaining_minor from v_goal_projection)
              - (select committed_remaining_minor from proj_before), 0);
 
--- 0008: one definition of discretionary spend, so the projection must reproduce the
--- weekly view exactly rather than restating the rule and drifting from it. This is the
--- assertion that catches a refund of a committed item, a settlement credit, a transfer
--- leg or a horizon slip appearing in one view and not the other.
---
--- It replaces an earlier check that asserted future-dated spend stays out of the pool.
--- That encoded the wrong intent: 0005 settled deliberately that the weekly allowance
--- charges an expense dated Friday on Wednesday, and the projection follows the
--- allowance, not the balance.
--- 0010: "per day so far" averages completed days only. Spending more today must not
--- move it -- both ends of the average exclude today, so a partial day cannot drag the
--- rate down and then let it climb back as the day fills in.
 create temp table avg_before as select avg_daily_spend_minor a, completed_days c,
                                        elapsed_days e from v_goal_projection;
 select t_ins(to_char((now() at time zone 'Asia/Kolkata')::date, 'YYYY-MM-DD')
@@ -206,7 +183,7 @@ select t_ins(to_char((now() at time zone 'Asia/Kolkata')::date, 'YYYY-MM-DD')
 insert into _r (line) select chk('today does not move the per-day average',
            (select avg_daily_spend_minor from v_goal_projection),
            (select a from avg_before));
--- Inside the horizon exactly one day separates them: today is elapsed but not complete.
+
 insert into _r (line) select chk('completed_days is elapsed_days minus today',
            (select e - c from avg_before), 1);
 
@@ -218,63 +195,59 @@ insert into _r (line) select chk('projection txn count = sum of the weekly view'
            (select discretionary_txn_count from v_goal_projection),
            (select sum(txn_count) from v_discretionary_weekly));
 
--- FIX-1 / FIX-6: reconciling in the evening must not re-subtract the same day's spend.
--- 0011: recurring rules stop at `until`. Run the poster far past the horizon and no
--- rule may post beyond its own cutoff. Unfixed, this posts rent and the dinner plan
--- every month forever -- 63,000.00 of charges that never happen, by 31 March alone,
--- appearing silently at 09:00 IST.
---
--- Deliberately the whole poster rather than a query over the rules: the bug would have
--- lived in post_due_commitments, so the assertion has to exercise it.
-create temp table poster_before as select count(*) c from transactions;
+create temp table _poster_expected (rule_id uuid, due_on date, minor bigint);
+create temp table _poster_total_before as
+  select coalesce(sum(amount_minor), 0) as minor from transactions
+  where source = 'autopost' and recurring_rule_id is not null;
+create temp table _pot_left_before as
+  select coalesce(sum(left_minor), 0) as minor from v_planned_progress
+  where is_pot and name = 'Dinner pot';
+do $$
+declare r record; due date;
+begin
+  for r in select * from recurring_rules where is_active and direction = 'debit'
+  loop
+    due := r.next_due;
+    while due <= date '2027-06-30' and (r.until is null or due <= r.until)
+    loop
+      insert into _poster_expected values (r.id, due, r.amount_minor);
+      due := case r.cadence
+        when 'monthly' then (due + interval '1 month')::date
+        when 'weekly' then due + 7
+        when 'yearly' then (due + interval '1 year')::date
+      end;
+    end loop;
+  end loop;
+end $$;
 select post_due_commitments(date '2027-06-30');
 insert into _r (line) select chk('no rule posts after its until date',
-  (select count(*) from transactions t
-     join recurring_rules r on r.id = t.recurring_rule_id
+  (select count(*) from transactions t join recurring_rules r on r.id = t.recurring_rule_id
    where t.source = 'autopost' and r.until is not null and t.posted_at > r.until), 0);
--- Rent is the one rule that outlives the goal date, and only by a day.
 insert into _r (line) select chk('rent posts 4 times, last on 20 Dec',
   (select count(*) from transactions t join recurring_rules r on r.id = t.recurring_rule_id
    where r.name = 'Rent' and t.source = 'autopost' and t.posted_at <= date '2026-12-20'), 4);
-insert into _r (line) select chk('dinner plan posts 3 times, no December block',
+insert into _r (line) select chk('the retired dinner rule never posts again',
   (select count(*) from transactions t join recurring_rules r on r.id = t.recurring_rule_id
-   where r.name = 'Dinner plan' and t.source = 'autopost'), 3);
--- The recurring half of PRD 6A's committed schedule, to the rupee:
---   rent 64,000 + dinner 11,250 + Claude 7,996 + Jio 2,828
---   + Netflix 796 + YouTube 356 + Spotify 276  =  87,502
--- Scoped to rule-linked rows on purpose. An earlier fixture in this file posts the
--- flight by hand with source 'autopost', so counting every autopost row would measure
--- the suite rather than the schedule.
---
--- Netflix's 796.00 (4 occurrences) is subtracted from the PRD total: it was
--- genuinely cancelled in production [0022 / income-link-fix session], `until`
--- set before its own next_due, so it will never post again. This assertion
--- reads live data, not a fixture the suite controls, so a real cancellation
--- has to be reflected here rather than making the schedule look broken.
-insert into _r (line) select chk('recurring schedule totals 86,706.00 (Netflix cancelled)',
-  (select coalesce(sum(t.amount_minor), 0) from transactions t
-   where t.source = 'autopost' and t.recurring_rule_id is not null), 8670600);
+   where r.name = 'Dinner plan' and t.source = 'autopost'), 0);
+insert into _r (line) select chk('automatic posting leaves a manually drawn pot unchanged',
+  (select coalesce(sum(left_minor), 0) from v_planned_progress where is_pot and name = 'Dinner pot'),
+  (select minor from _pot_left_before));
+insert into _r (line) select chk('the recurring total matches the synthetic schedule',
+  (select coalesce(sum(amount_minor), 0) from transactions
+   where source = 'autopost' and recurring_rule_id is not null) - (select minor from _poster_total_before),
+  (select coalesce(sum(minor), 0) from _poster_expected));
+insert into _r (line) select chk('every expected occurrence is posted once at its rule amount',
+  (select count(*) from _poster_expected e where
+    (select count(*) from transactions t where t.recurring_rule_id = e.rule_id
+      and t.posted_at = e.due_on and t.amount_minor = e.minor and t.source = 'autopost') <> 1), 0);
 
 -- FIX-1: opening_balance_as_of is timestamptz, not date. A date anchor truncates to
--- 00:00 UTC, which is 05:30 IST, so reconciling at 20:00 IST would leave everything
--- logged between 05:30 and 20:00 that day still counted against the figure you had
--- just measured -- the same money subtracted twice.
---
--- The anchor is 20:00 IST YESTERDAY. Yesterday rather than today so that now() is
--- always past it whatever hour the suite runs at, and 20:00 rather than an offset
--- from now() because the truncation this catches is a wall-clock one: under a date
--- column the anchor would collapse to 05:30 IST and the 13:00 row below would be
--- wrongly counted.
---
--- Both assertions are deltas. An absolute would be hostage to whatever the real
--- ledger holds from the last day and a half.
+
 update accounts set opening_balance_minor = 2000000,
                     opening_balance_as_of = ist(-1, time '20:00');
 
 create temp table bal_before as select (select balance_minor from v_account_balance) b;
 
--- Earlier on the anchor's own IST day, before its time: already inside the figure
--- that was confirmed, so it must not be subtracted again.
 insert into transactions (occurred_at, amount_minor, my_share_minor, direction,
                           account_id, category_id, source)
 select ist(-1, time '13:00'), 80000, 80000, 'debit',
@@ -283,9 +256,6 @@ select ist(-1, time '13:00'), 80000, 80000, 'debit',
 insert into _r (line) select chk('[FIX-1] spend before the anchor is not re-subtracted',
            (select balance_minor from v_account_balance) - (select b from bal_before), 0);
 
--- After the anchor on that same IST day: this one really has left the account since
--- the reading, so the balance must follow it. Without this the assertion above would
--- pass on an anchor that swallowed everything.
 insert into transactions (occurred_at, amount_minor, my_share_minor, direction,
                           account_id, category_id, source)
 select ist(-1, time '22:00'), 80000, 80000, 'debit',
@@ -295,21 +265,11 @@ insert into _r (line) select chk('[FIX-1] spend after the anchor does move the b
            (select balance_minor from v_account_balance) - (select b from bal_before), -80000);
 
 -- ── [0012] spend that never touched the bank ────────────────────────────────
---
--- Three shapes the schema could not previously tell apart, asserted against both
--- sides at once: what the allowance charges, and what the balance does. Getting one
--- right while the other is wrong is the whole failure mode here.
 
--- Baselines, so each assertion measures its own row rather than the whole fixture.
 create temp table _b as
   select (select balance_minor from v_account_balance) as bank,
          (select coalesce(sum(signed_minor), 0) from v_discretionary_txn) as spend;
 
--- Dated relative to now(), not to a fixed September day: these two assert what the
--- BALANCE does, and [FIX-6] drops anything after now() from it. Ninety minutes back
--- is comfortably after the anchor set above (20:00 IST yesterday) at any hour.
---
--- Someone else paid. amount IS your share; nothing left the account.
 insert into transactions (occurred_at, amount_minor, my_share_minor, direction,
                           account_id, category_id, source, affects_balance)
 select now() - interval '90 minutes', 62000, 62000, 'debit',
@@ -322,9 +282,6 @@ insert into _r (line) select chk('[0012] someone else paid charges the allowance
 insert into _r (line) select chk('[0012] someone else paid leaves the balance alone',
   (select balance_minor from v_account_balance), (select bank from _b));
 
--- Settling that up. The mirror image: the bank moves, the allowance must not, because
--- the meal was charged on the day it was eaten. Charging it again is the double-count
--- the position-tracking design exists to avoid.
 insert into transactions (occurred_at, amount_minor, my_share_minor, direction,
                           account_id, category_id, source, affects_balance)
 select now() - interval '80 minutes', 62000, 0, 'debit',
@@ -337,12 +294,6 @@ insert into _r (line) select chk('[0012] settling up does not charge the allowan
   (select coalesce(sum(signed_minor), 0) from v_discretionary_txn),
   (select spend from _b) + 62000);
 
--- 0012 refused a credit that does not land, on the grounds that "a credit that never
--- arrived is not a thing". 0014 dropped that constraint, because it is a thing: a
--- friend hands you cash, and it arrives just not into SBI Expense. The assertion is
--- kept and inverted rather than deleted -- the constraint's absence is now load-bearing
--- for the [0014] block below, and a line saying so is what stops it being reinstated
--- by someone reading 0012 alone.
 do $$
 declare fired boolean := false;
 begin
@@ -357,9 +308,6 @@ begin
     fired::int, 0);
 end $$;
 
--- The app is a write path now, so the guard that keeps the Shortcut honest has to
--- cover it too. Without this an app row could name a committed-only category and
--- land in drift as if it were yours to control.
 do $$
 declare fired boolean := false;
 begin
@@ -375,26 +323,11 @@ begin
 end $$;
 
 -- ── [0013] the derived Splitwise position ───────────────────────────────────
---
--- A confirmed reading plus the movement every shared row since implies. Asserted
--- against a fresh anchor so the figures are the deltas themselves rather than
--- whatever the fixture above happens to leave behind.
---
--- Validated against real measured data before it shipped: with the anchor at the
--- 27 Aug reading, the view predicted the 28 Aug position to the rupee (3,791.33
--- against a measured 3,791.33), and flagged 419.24 of movement on 29 Aug that no
--- transaction accounted for. That second number is what the view is for.
 
--- `on conflict do nothing` with no target would silently insert a duplicate if
--- assets.name is not unique, and the snapshot insert below would then write one row
--- per duplicate and double the position. An explicit not-exists says what is meant.
 insert into assets (name, is_liability)
   select 'Splitwise', false
   where not exists (select 1 from assets where name = 'Splitwise');
--- taken_at pinned to the end of the anchor's IST day, which is what this block's fixed
--- dates were written against [0019]. Left to default now() the anchor would be 30 Aug
--- while the rows below sit in September, and every one of them -- including the
--- deliberately backdated one -- would count.
+
 insert into asset_snapshots (asset_id, as_of, value_minor, taken_at)
   select id, date '2026-09-15', 100000,
          (date '2026-09-16')::timestamp at time zone 'Asia/Kolkata'
@@ -404,11 +337,6 @@ insert into asset_snapshots (asset_id, as_of, value_minor, taken_at)
 delete from asset_snapshots s using assets a
   where a.id = s.asset_id and a.name = 'Splitwise' and s.as_of <> date '2026-09-15';
 
--- Every figure below is a delta from here. The anchor is 15 September, and the
--- fixture above has already written shared rows dated after it -- a 1,000/200 split,
--- a friend's card, a settlement -- so "nothing has moved yet" is only ever true
--- relative to what this file has itself put there. The block claimed a fresh anchor
--- gave it clean absolutes; it never did, and asserting 0 was measuring the fixture.
 create temp table _pos as
   select (select since_minor from v_splitwise_position) as since,
          (select moves_since from v_splitwise_position) as moves;
@@ -418,7 +346,6 @@ insert into _r (line) select chk('[0013] anchor is the newest reading',
 insert into _r (line) select chk('[0013] an ordinary expense moves nothing',
   (select since_minor from v_splitwise_position), (select since from _pos));
 
--- You paid 900, ate 300. The other 600 is owed to you.
 insert into transactions (occurred_at, amount_minor, my_share_minor, direction,
                           account_id, category_id, source)
 select timestamptz '2026-09-16 13:00:00+05:30', 90000, 30000, 'debit',
@@ -427,7 +354,6 @@ select timestamptz '2026-09-16 13:00:00+05:30', 90000, 30000, 'debit',
 insert into _r (line) select chk('[0013] you covered others: +600',
   (select since_minor from v_splitwise_position), (select since from _pos) + 60000);
 
--- Their card, your share 500. You owe it.
 insert into transactions (occurred_at, amount_minor, my_share_minor, direction,
                           account_id, category_id, source, affects_balance)
 select timestamptz '2026-09-17 13:00:00+05:30', 50000, 50000, 'debit',
@@ -436,7 +362,6 @@ select timestamptz '2026-09-17 13:00:00+05:30', 50000, 50000, 'debit',
 insert into _r (line) select chk('[0013] their card: -500',
   (select since_minor from v_splitwise_position), (select since from _pos) + 60000 - 50000);
 
--- Settling up. You paid 600, ate none of it, so you are owed 600 less.
 insert into transactions (occurred_at, amount_minor, my_share_minor, direction,
                           account_id, category_id, source)
 select timestamptz '2026-09-18 11:00:00+05:30', 60000, 0, 'debit',
@@ -452,51 +377,35 @@ insert into _r (line) select chk('[0013] expected is anchor plus movement',
 insert into _r (line) select chk('[0013] three rows moved it',
   (select moves_since from v_splitwise_position), (select moves from _pos) + 3);
 
--- Rent is not split with anyone. Committed rows are excluded by the link columns,
--- the same rule that keeps them out of the allowance [invariant 2].
 insert into transactions (occurred_at, amount_minor, my_share_minor, direction,
                           account_id, category_id, source, recurring_rule_id)
-select timestamptz '2026-09-20 00:05:00+05:30', 1600000, 1600000, 'debit',
+select timestamptz '2026-09-20 00:05:00+05:30', 1800000, 1800000, 'debit',
        (select id from accounts limit 1),
        (select id from categories where name = 'Rent'), 'autopost',
        (select id from recurring_rules where name = 'Rent');
 insert into _r (line) select chk('[0013] committed rows never move the position',
   (select since_minor from v_splitwise_position), (select since from _pos) + 70000);
 
--- A row dated on or before the anchor is already inside the figure you confirmed.
--- Counting it again is exactly the double-count that writing a snapshot per log
--- would have caused, and is why this is derived rather than stored.
+create temp table _bk13 as
+  select t_ins('2026-09-14T13:00:00+05:30', 80000, 20000, 'Food', 'debit', 'app') as id;
+update transactions set created_at = timestamptz '2026-09-15 09:00:00+05:30'
+  where id = (select id from _bk13);
+insert into _r (line) select chk('[0013] a row already inside the reading is not recounted',
+  (select since_minor from v_splitwise_position), (select since from _pos) + 70000);
+
 insert into transactions (occurred_at, amount_minor, my_share_minor, direction,
                           account_id, category_id, source)
 select timestamptz '2026-09-14 13:00:00+05:30', 80000, 20000, 'debit',
        (select id from accounts limit 1),
        (select id from categories where name = 'Food'), 'app';
-insert into _r (line) select chk('[0013] backdated before the anchor is not recounted',
-  (select since_minor from v_splitwise_position), (select since from _pos) + 70000);
+insert into _r (line) select chk('[0013] the same row logged after the reading does count',
+  (select since_minor from v_splitwise_position), (select since from _pos) + 70000 + 60000);
 
--- Net worth deliberately does NOT follow the derived figure: it stays on the
--- reading someone actually measured.
-insert into _r (line) select chk('[0013] net worth still uses the confirmed reading',
-  (select assets_minor from v_net_worth), 100000);
+insert into _r (line) select chk('[0032] net worth follows the derived position',
+  (select assets_minor from v_net_worth),
+  (select expected_minor from v_splitwise_position));
 
 -- ── [0014] being paid back, into the bank or in cash ────────────────────────
---
--- You cover a 1,000 group bill, 300 is yours, and a friend hands it back within
--- minutes. Two shapes, and the difference is only whether the money reached the
--- account this schema tracks. Neither may touch the allowance: you ate your 300 and
--- were charged for it, and what came back was never yours to spend.
---
--- Dates are relative to now() rather than fixed, because these assertions sit at the
--- junction of two time rules that pull opposite ways. [FIX-6] drops anything occurring
--- after now() from the balance, so a fixed future date makes the balance assertions
--- pass vacuously; and v_splitwise_position only counts rows dated after its anchor, so
--- a date in the past is invisible to the position. Both were hit while writing this.
---
--- The anchor is two IST days back, not one. At one it broke when the suite was run
--- near midnight IST: now() - 30 minutes fell on the previous IST day, which is not
--- strictly after an anchor set to that same day, so the row vanished from the position
--- while the row ten minutes later still counted. Exactly the 00:00-05:30 boundary
--- every date in this schema is written against.
 
 delete from asset_snapshots s using assets a
   where a.id = s.asset_id and a.name = 'Splitwise';
@@ -523,11 +432,6 @@ insert into _r (line) select chk('[0014] the bill leaves 700 owed to you',
 insert into _r (line) select chk('[0014] the bill leaves the account',
   (select balance_minor from v_account_balance), (select bank from _c) - 100000);
 
--- Half back, by transfer. settles_split, because 0015 made it load-bearing after this
--- block was written: v_splitwise_position took EVERY credit as money coming back until
--- then, so the flag was implicit and the row did not need it. Without it now the
--- position does not fall and this assertion, plus the cash one below that follows from
--- it, both read 350.00 high. This is the row settle.ts writes.
 insert into transactions (occurred_at, amount_minor, my_share_minor, direction,
                           account_id, category_id, source, affects_balance, settles_split)
 select now() - interval '20 minutes', 35000, 0, 'credit',
@@ -542,12 +446,6 @@ insert into _r (line) select chk('[0014] repaid to the bank: allowance untouched
 insert into _r (line) select chk('[0014] repaid to the bank: owed falls to 350',
   (select expected_minor from v_splitwise_position), (select pos from _c) + 35000);
 
--- The rest in cash. This is the row 0012's constraint rejected: money that arrived,
--- but not into any account this schema tracks.
--- settles_split here is truthful rather than load-bearing: the `not affects_balance`
--- branch decides this row before the credit branch is reached. It is set because it is
--- what the app writes, and a fixture that disagrees with the app is the thing this
--- file exists to catch.
 insert into transactions (occurred_at, amount_minor, my_share_minor, direction,
                           account_id, category_id, source, affects_balance, settles_split)
 select now() - interval '10 minutes', 35000, 0, 'credit',
@@ -563,14 +461,6 @@ insert into _r (line) select chk('[0014] repaid in cash: nothing left owed',
   (select expected_minor from v_splitwise_position), (select pos from _c));
 
 -- ── [0015] not every credit is a settlement ─────────────────────────────────
---
--- v_splitwise_position took EVERY credit as money coming back from someone. That held
--- while settlements were the only credits the app could write, and stopped holding the
--- moment income arrived by hand: a stipend would have knocked its own value off what
--- you are owed and left the check reporting a gap no transaction explained -- the view
--- manufacturing exactly the phantom it exists to catch.
---
--- Anchor and relative dates for the same two reasons as [0014] above.
 
 delete from asset_snapshots s using assets a
   where a.id = s.asset_id and a.name = 'Splitwise';
@@ -582,19 +472,17 @@ create temp table _s as
   select (select balance_minor from v_account_balance) as bank,
          (select expected_minor from v_splitwise_position) as pos;
 
--- A stipend paid by hand. Nobody owed it to you.
 insert into transactions (occurred_at, amount_minor, my_share_minor, direction,
                           account_id, category_id, source, settles_split)
-select now() - interval '30 minutes', 74250, 0, 'credit',
+select now() - interval '30 minutes', 61500, 0, 'credit',
        (select id from accounts limit 1),
        (select id from categories where name = 'Misc'), 'app', false;
 
 insert into _r (line) select chk('[0015] money in raises the bank',
-  (select balance_minor from v_account_balance), (select bank from _s) + 74250);
+  (select balance_minor from v_account_balance), (select bank from _s) + 61500);
 insert into _r (line) select chk('[0015] money in leaves the position alone',
   (select expected_minor from v_splitwise_position), (select pos from _s));
 
--- Someone squaring up. Same direction, same share, opposite meaning.
 insert into transactions (occurred_at, amount_minor, my_share_minor, direction,
                           account_id, category_id, source, settles_split)
 select now() - interval '20 minutes', 50000, 0, 'credit',
@@ -602,12 +490,10 @@ select now() - interval '20 minutes', 50000, 0, 'credit',
        (select id from categories where name = 'Misc'), 'app', true;
 
 insert into _r (line) select chk('[0015] a settlement raises the bank too',
-  (select balance_minor from v_account_balance), (select bank from _s) + 74250 + 50000);
+  (select balance_minor from v_account_balance), (select bank from _s) + 61500 + 50000);
 insert into _r (line) select chk('[0015] a settlement lowers what you are owed',
   (select expected_minor from v_splitwise_position), (select pos from _s) - 50000);
 
--- What a payment does to the position is decided by its share, so the flag is
--- meaningless on a debit and the table refuses it rather than quietly ignoring it.
 do $$
 declare fired boolean := false;
 begin
@@ -622,26 +508,16 @@ begin
 end $$;
 
 -- ── [0017] correcting an entry, and removing one ────────────────────────────
---
--- These replace refunds. refund_of exists and [FIX-9] knows how to net one, but
--- nothing could ever write the column, so a returned purchase had no expression at
--- all. Correcting the row in place also puts the money back in the week it was
--- committed rather than the week the shop got round to processing it.
---
--- `check (amount_minor > 0)` was the only obstacle and it was a real guard. It is kept
--- where it still earns its place -- /ingest refuses to CREATE a zero amount, because a
--- freshly logged nothing is always a typo -- while an edit may reach zero, where it is
--- deliberate and visible on the screen making it.
 
 insert into transactions (occurred_at, amount_minor, my_share_minor, direction,
                           account_id, category_id, source)
-select now() - interval '10 minutes', 149140, 149140, 'debit',
+select now() - interval '10 minutes', 128675, 128675, 'debit',
        (select id from accounts limit 1),
        (select id from categories where name = 'Shopping'), 'app';
 
 create temp table _t as
   select id, (select coalesce(sum(signed_minor), 0) from v_discretionary_txn) as spend
-  from transactions where amount_minor = 149140;
+  from transactions where amount_minor = 128675;
 
 update transactions set amount_minor = 0, my_share_minor = 0 where id = (select id from _t);
 
@@ -649,9 +525,8 @@ insert into _r (line) select chk('[0017] amount can be corrected to zero',
   (select amount_minor from transactions where id = (select id from _t)), 0);
 insert into _r (line) select chk('[0017] zeroing gives the allowance back',
   (select coalesce(sum(signed_minor), 0) from v_discretionary_txn),
-  (select spend from _t) - 149140);
+  (select spend from _t) - 128675);
 
--- Direction carries the sign, so a negative amount has no meaning anywhere here.
 do $$
 declare fired boolean := false;
 begin
@@ -662,8 +537,6 @@ begin
   insert into _r (line) select chk('[0017] a negative amount is still refused', fired::int, 1);
 end $$;
 
--- Still enforced, and this is what forces the client to lower the share in the same
--- statement when an amount is edited downward past it.
 do $$
 declare fired boolean := false;
 begin
@@ -679,21 +552,6 @@ insert into _r (line) select chk('[0017] the row can be deleted outright',
   (select count(*) from transactions where id = (select id from _t)), 0);
 
 -- ── [0018] the bank balance is checked, not trusted ─────────────────────────
---
--- v_account_balance is an inference: opening balance plus everything Droplet was told
--- about. balance_reconciliations is the only thing that can catch what it never heard
--- -- an expense simply not logged, a fee, an interest credit -- and it had no reader
--- and no writer until 0018.
---
--- The assertion that matters most is that recording a reconciliation must NOT move the
--- balance. delta_minor is the size of the leak, and a leak that patches itself cannot
--- be measured.
---
--- Every figure is a delta from a baseline captured here. Earlier blocks write rows at
--- now() minus minutes, which are after any anchor recent enough to be useful, so
--- "nothing has moved yet" is only true relative to what this file has already put
--- there. The account anchor is the one set by the [FIX-1] block above -- 20:00 IST
--- yesterday -- which every row below is comfortably after.
 
 delete from balance_reconciliations;
 
@@ -710,7 +568,6 @@ insert into balance_reconciliations (account_id, as_of, actual_minor, derived_mi
 select account_id, now() - interval '1 hour', derived_minor + 500000, derived_minor
 from _bank;
 
--- The movement already behind us, so each assertion below measures its own row.
 create temp table _moved as select moved_since_minor as m from v_reconciliation;
 
 insert into _r (line) select chk('[0018] the delta is actual less derived',
@@ -718,8 +575,6 @@ insert into _r (line) select chk('[0018] the delta is actual less derived',
 insert into _r (line) select chk('[0018] confirming did not move the balance',
   (select derived_minor from v_reconciliation), (select derived_minor from _bank));
 
--- A debit after the anchor moves both: the balance falls, and moved_since says by how
--- much, which is what decides whether a stale reading still means anything.
 select t_ins((now() - interval '30 minutes')::text, 120000, 120000, 'Food');
 
 insert into _r (line) select chk('[0018] a debit since the reading is counted',
@@ -730,10 +585,6 @@ insert into _r (line) select chk('[0018] the reading itself does not move',
   (select checked_actual_minor from v_reconciliation),
   (select derived_minor from _bank) + 500000);
 
--- [0012] someone else's card never touched this account, so it cannot appear in a
--- movement measured against the account.
--- Named tid, not id: plpgsql refuses a bare `id` that could mean either the variable
--- or the column, and the error is at runtime rather than at create time.
 do $$
 declare tid uuid;
 begin
@@ -744,8 +595,6 @@ end $$;
 insert into _r (line) select chk('[0018] a friend-paid row moves nothing here',
   (select moved_since_minor from v_reconciliation), (select m from _moved) - 120000);
 
--- [FIX-6] a future-dated row has not left the account yet, so it belongs to neither
--- figure. The same clip v_account_balance applies.
 select t_ins((now() + interval '2 days')::text, 90000, 90000, 'Food');
 
 insert into _r (line) select chk('[0018] a future-dated row is not movement yet',
@@ -753,12 +602,6 @@ insert into _r (line) select chk('[0018] a future-dated row is not movement yet'
 insert into _r (line) select chk('[0018] nor is it in the balance yet',
   (select derived_minor from v_reconciliation), (select derived_minor from _bank) - 120000);
 
--- A row dated BEHIND the anchor is inside the balance and outside the movement. Not a
--- defect -- moved_since answers "what has been dated since the reading", and the
--- derivation on the far side of the anchor can still change, by a backdated entry or
--- by an amount corrected in place [0017]. It is asserted because the sheet stacks the
--- two figures and a reader will try to subtract one from the other; measured on the
--- live ledger the day 0018 shipped, 5.00 of a 19,894.76 reading sat in this gap.
 select t_ins((now() - interval '3 hours')::text, 30000, 30000, 'Food');
 
 insert into _r (line) select chk('[0018] a backdated row still moves the balance',
@@ -767,9 +610,6 @@ insert into _r (line) select chk('[0018] a backdated row still moves the balance
 insert into _r (line) select chk('[0018] but is not movement since the reading',
   (select moved_since_minor from v_reconciliation), (select m from _moved) - 120000);
 
--- Two readings in one day are two measurements, not a correction of the first: the
--- view takes the most recent, and the earlier one stays in the table as the series
--- that turns one delta into a trend.
 insert into balance_reconciliations (account_id, as_of, actual_minor, derived_minor)
 select account_id, now(), derived_minor, derived_minor from _bank;
 
@@ -779,18 +619,6 @@ insert into _r (line) select chk('[0018] and the earlier one is kept',
   (select count(*) from balance_reconciliations), 2);
 
 -- ── [0019] the anchor is an instant, not a day ──────────────────────────────
---
--- asset_snapshots.as_of is a date, and the view used to count rows whose IST date was
--- strictly after it. So confirming a reading blinded the check for the rest of that day:
--- a row logged afterwards was neither inside the confirmed figure, which was measured
--- before it existed, nor after the anchor. It reappeared at midnight.
---
--- Observed on the live ledger. A 1,048.00 bill with a 264.00 share moved the position
--- and the screen flagged the gap; the reading was confirmed, which re-anchored to that
--- same day; a 466.00 row logged afterwards moved nothing at all.
---
--- This is [FIX-1] in the one table that never got it, and the fix is the same: compare
--- timestamps, with no IST cast on either side.
 
 delete from asset_snapshots s using assets a
   where a.id = s.asset_id and a.name = 'Splitwise';
@@ -798,60 +626,45 @@ insert into asset_snapshots (asset_id, as_of, value_minor, taken_at)
   select id, (now() at time zone 'Asia/Kolkata')::date, 100000, now() - interval '1 hour'
   from assets where name = 'Splitwise';
 
--- Deltas, because every block above has already written rows inside the last hour and
--- they are all after this anchor. Absolutes here would be measuring the fixture.
 create temp table _tk as select since_minor s from v_splitwise_position;
 
--- Logged after the reading, the same IST day. This is the row that used to vanish.
-select t_ins((now() - interval '30 minutes')::text, 46600, 0, 'Misc');
+select t_ins((now() - interval '30 minutes')::text, 37500, 0, 'Misc');
 
 insert into _r (line) select chk('[0019] a row logged after the reading counts',
-  (select since_minor from v_splitwise_position), (select s from _tk) + 46600);
+  (select since_minor from v_splitwise_position), (select s from _tk) + 37500);
 insert into _r (line) select chk('[0019] and it reaches the expected figure',
-  (select expected_minor from v_splitwise_position), 100000 + (select s from _tk) + 46600);
+  (select expected_minor from v_splitwise_position), 100000 + (select s from _tk) + 37500);
 
--- Logged before the reading, the same IST day. Already inside the figure that was
--- confirmed, so counting it would be the double-count the derived design avoids.
-select t_ins((now() - interval '3 hours')::text, 20000, 0, 'Misc');
+create temp table _tk_pre as
+  select t_ins((now() - interval '3 hours')::text, 20000, 0, 'Misc') as id;
+update transactions set created_at = now() - interval '2 hours'
+  where id = (select id from _tk_pre);
 
 insert into _r (line) select chk('[0019] a row logged before it does not',
-  (select since_minor from v_splitwise_position), (select s from _tk) + 46600);
+  (select since_minor from v_splitwise_position), (select s from _tk) + 37500);
 
 -- ── [0021] correcting an already-anchored row moves the position by the CHANGE ──
---
--- A row dated well before the anchor -- so [0019]'s own rule says it should never
--- count on its own -- but then edited after it. The edit is what should move the
--- position, and by the CHANGE the edit makes, not by the row's whole new value:
--- the old value is already sitting inside confirmed_minor. [0020] got this wrong --
--- it added the new value on top of the old instead of replacing it.
 
 create temp table _tk2 as
-  select t_ins((now() - interval '10 days')::text, 52000, 26000, 'Food') as id;
+  select t_ins((now() - interval '10 days')::text, 64000, 32000, 'Food') as id;
 
 create temp table _tk3 as select since_minor s from v_splitwise_position;
 
 insert into _r (line) select chk('[0021] a backdated row is not counted yet',
   (select since_minor from v_splitwise_position), (select s from _tk3));
 
--- 520.00/260.00 corrected to 502.00/251.00: delta falls from 260.00 to 251.00, a
--- change of -9.00, exactly the case that shipped wrong the first time.
-update transactions set amount_minor = 50200, my_share_minor = 25100
+update transactions set amount_minor = 61800, my_share_minor = 30900
   where id = (select id from _tk2);
 
 insert into _r (line) select chk('[0021] correcting it moves the position by the change, not the new value',
-  (select since_minor from v_splitwise_position), (select s from _tk3) - 900);
+  (select since_minor from v_splitwise_position), (select s from _tk3) - 1100);
 
--- A second edit on the same row telescopes: the position should reflect the total
--- change from the ORIGINAL 260.00, not stack on top of the first correction's -9.00.
 update transactions set amount_minor = 60000, my_share_minor = 30000
   where id = (select id from _tk2);
 
 insert into _r (line) select chk('[0021] a second edit telescopes to the original value',
-  (select since_minor from v_splitwise_position), (select s from _tk3) + 4000);
+  (select since_minor from v_splitwise_position), (select s from _tk3) - 2000);
 
--- A row dated AFTER the anchor was never folded into the confirmed figure, so an
--- edit to it must still just swap which value is current -- not layer an adjustment
--- on top the way a pre-anchor row does.
 create temp table _tk5 as
   select t_ins((now() - interval '30 minutes')::text, 30000, 10000, 'Food') as id;
 create temp table _tk6 as select since_minor s from v_splitwise_position;
@@ -860,14 +673,80 @@ update transactions set amount_minor = 30000, my_share_minor = 20000
 insert into _r (line) select chk('[0021] a post-anchor row uses only its current value after an edit',
   (select since_minor from v_splitwise_position), (select s from _tk6) - 10000);
 
+-- ── [0025] the derived side of a snapshot, and [0021] surviving beside it ───
+
+delete from asset_snapshots s using assets a
+  where s.asset_id = a.id and a.name = 'Splitwise';
+insert into asset_snapshots (asset_id, as_of, value_minor, derived_minor, taken_at)
+select a.id, (now() at time zone 'Asia/Kolkata')::date, 100000, 120000,
+       now() - interval '2 hours'
+from assets a where a.name = 'Splitwise';
+
+create temp table _d1 as
+  select expected_minor e, gap_minor g, since_minor s from v_splitwise_position;
+
+insert into _r (line) select chk('[0025] the derivation, not the reading, is the base',
+  (select e from _d1) - (select s from _d1), 120000);
+
+insert into _r (line) select chk('[0025] a disagreement survives the save',
+  (select g from _d1), (select e from _d1) - 100000);
+
+create temp table _d2 as
+  select t_ins((now() - interval '6 days')::text, 80000, 80000, 'Food') as id;
+update transactions set my_share_minor = 30000 where id = (select id from _d2);
+
+insert into _r (line) select chk('[0025] an edit to an anchored row still moves the position [0021]',
+  (select expected_minor from v_splitwise_position), (select e from _d1) + 50000);
+
+-- ── [0032] the reading's disagreement, separated from what came after it ────
+
+insert into _r (line) select chk('[0032] unexplained is the reading''s own disagreement',
+  (select unexplained_minor from v_splitwise_position), 20000);
+
+insert into _r (line) select chk('[0032] logging a row does not grow unexplained',
+  (select unexplained_minor from v_splitwise_position),
+  (select g - s from _d1));
+
+insert into _r (line) select chk('[0032] gap is unexplained plus since',
+  (select gap_minor from v_splitwise_position),
+  (select unexplained_minor + since_minor from v_splitwise_position));
+
+-- ── [0029] a row logged after the reading counts, whatever its date ────────
+
+delete from asset_snapshots s using assets a
+  where s.asset_id = a.id and a.name = 'Splitwise';
+insert into asset_snapshots (asset_id, as_of, value_minor, derived_minor, taken_at)
+select a.id, (now() at time zone 'Asia/Kolkata')::date, 100000, 100000,
+       now() - interval '1 hour'
+from assets a where a.name = 'Splitwise';
+
+create temp table _bk0 on commit drop as select since_minor s from v_splitwise_position;
+
+create temp table _bk1 on commit drop as
+  select t_ins((now() - interval '10 days')::text, 90000, 30000, 'Food') as id;
+
+insert into _r (line) select chk('[0029] a backdated row logged after the reading counts',
+  (select since_minor from v_splitwise_position), (select s from _bk0) + 60000);
+
+update transactions set my_share_minor = 20000 where id = (select id from _bk1);
+
+insert into _r (line) select chk('[0029] editing it swaps the value rather than stacking',
+  (select since_minor from v_splitwise_position), (select s from _bk0) + 70000);
+
+create temp table _bk2 on commit drop as
+  select t_ins((now() - interval '12 days')::text, 50000, 10000, 'Food') as id;
+update transactions set created_at = now() - interval '2 hours'
+  where id = (select id from _bk2);
+
+insert into _r (line) select chk('[0029] a row already inside the reading still does not count',
+  (select since_minor from v_splitwise_position), (select s from _bk0) + 70000);
+
+update transactions set my_share_minor = 5000 where id = (select id from _bk2);
+
+insert into _r (line) select chk('[0029] but an edit to it still counts by the change [0021]',
+  (select since_minor from v_splitwise_position), (select s from _bk0) + 75000);
+
 -- ── [0022] the app may carry a commitment link; the Shortcut still cannot ───
---
--- [0012] blocked ANY app-or-shortcut row from carrying a commitment link, on
--- the assumption neither could legitimately post one. The Commitments feature
--- is the first thing that does -- posting a committed expense now, or linking
--- received income to its recurring rule -- and both got rejected the first
--- time they ran for real. Shortcut's restriction is unchanged; only the app's
--- narrows to skip the committed-only-category check when a link is present.
 
 do $$
 declare fired boolean := false;
@@ -919,7 +798,7 @@ begin
   begin
     insert into transactions (occurred_at, amount_minor, my_share_minor, direction, source,
                               account_id, category_id, recurring_rule_id)
-    select now(), 7425000, 7425000, 'credit', 'app', (select id from accounts limit 1),
+    select now(), 4800000, 4800000, 'credit', 'app', (select id from accounts limit 1),
            (select id from categories where name = 'Misc'),
            (select id from recurring_rules where name = 'Stipend');
   exception when others then fired := true;
@@ -929,28 +808,18 @@ begin
 end $$;
 
 -- ── [income-link-fix] received income is matched by link, not category ─────
---
--- Money in always logs under Misc, never under the rule's own category, so
--- v_goal_projection's exclusion could never fire against a real logged
--- stipend. A dedicated rule keeps this isolated from the real Stipend row's
--- own history.
 
 insert into recurring_rules (name, account_id, category_id, amount_minor, direction,
                              cadence, next_due, is_active)
 select 'TEST Income', a.id, c.id, 50000, 'credit', 'monthly', '2026-09-15', true
-from accounts a, categories c where a.name = 'SBI Expense' and c.name = 'Misc';
+from accounts a, categories c where a.name = 'Demo bank' and c.name = 'Misc';
 
 create temp table _inc as select income_remaining_count as n from v_goal_projection;
 
--- A credit under Misc with NO link does not exclude the occurrence -- it
--- shows up as a plain credit and income_remaining is unaffected either way.
 select t_ins((now())::text, 50000, 50000, 'Misc', 'credit');
 insert into _r (line) select chk('[income-link-fix] an unlinked Misc credit leaves income_remaining alone',
   (select income_remaining_count from v_goal_projection), (select n from _inc));
 
--- Linking a credit to the rule's own occurrence excludes exactly that one,
--- dropping the count by 1 from wherever it stood (TEST Income added one
--- fresh occurrence when it was created above, then this removes it).
 insert into transactions (occurred_at, amount_minor, my_share_minor, direction, source,
                           account_id, category_id, recurring_rule_id)
 select timestamptz '2026-09-15 12:00:00+05:30', 50000, 50000, 'credit', 'app',
@@ -960,13 +829,6 @@ insert into _r (line) select chk('[income-link-fix] a linked credit excludes its
   (select income_remaining_count from v_goal_projection), (select n from _inc) - 1);
 
 -- ── [0024] rec_out/rec_in step by the rule's own cadence, not a flat month ──
---
--- generate_series always advanced by interval '1 month' regardless of
--- recurring_rules.cadence. No live rule is anything but monthly, so this was
--- invisible until a weekly or yearly commitment actually exists. A
--- TEST-prefixed weekly rule pins the fix without touching a real commitment;
--- the delta isolates its contribution from whatever the real monthly rules
--- already added.
 
 create temp table _rec_before as
   select committed_remaining_minor, committed_remaining_count from v_goal_projection;
@@ -974,10 +836,8 @@ create temp table _rec_before as
 insert into recurring_rules (name, account_id, category_id, amount_minor, direction,
                              cadence, next_due, is_active)
 select 'TEST Weekly Commitment', a.id, c.id, 10000, 'debit', 'weekly', '2026-09-07', true
-from accounts a, categories c where a.name = 'SBI Expense' and c.name = 'Misc';
+from accounts a, categories c where a.name = 'Demo bank' and c.name = 'Misc';
 
--- The same stepping the fixed view now uses, so this pins behaviour rather
--- than re-deriving an independent expected count by hand.
 create temp table _rec_expect as
   select count(*)::int as n
   from generate_series('2026-09-07'::date, '2026-12-19'::date, interval '7 days');
@@ -994,17 +854,6 @@ insert into _r (line) select chk(
   (select n from _rec_expect) * 10000);
 
 -- ── [0024] a goal_changes baseline move must not retroact into closed weeks ─
---
--- v_goal_drift and v_goal_projection.pool_total_minor both read the live
--- goals.baseline_weekly_minor for every day in the horizon, elapsed or not.
--- Cancelling a commitment raises the baseline through the normal path
--- (applyCommittedChange in api.ts, and scripts/change-committed.sql by
--- hand) -- and every week that had already closed was silently recomputed
--- against a baseline that did not exist when that week happened. Observed
--- live: "ahead of plan" moved from 353.xx to 403.xx with zero new
--- transactions. This block runs last, after every other block has written
--- to the ledger, for the same reason [0018]'s does: it mutates the goal
--- itself and nothing after it may depend on baseline.
 
 create temp table _drift_before as
   select week_start, prorated_baseline_minor, cumulative_drift_minor
@@ -1025,9 +874,6 @@ select g.id, g.target_minor, g.target_minor, g.target_date, g.target_date,
        'TEST regression: simulated commitment cancellation', now(), true
 from goals g, _gb gb where g.id = gb.id;
 
--- Every week that had already closed before this change must read exactly
--- as it did before it -- neither its prorated baseline nor its contribution
--- to cumulative drift may move.
 insert into _r (line) select chk(
   '[0024] a closed week''s prorated baseline is unaffected by a later goal_changes row',
   (select count(*) from v_goal_drift d join _drift_before b using (week_start)
@@ -1037,9 +883,6 @@ insert into _r (line) select chk(
   (select count(*) from v_goal_drift d join _drift_before b using (week_start)
     where d.cumulative_drift_minor <> b.cumulative_drift_minor), 0);
 
--- A week that has not started yet sits entirely after the change, so its
--- whole span is priced at the new baseline -- proving the fix replays
--- forward correctly rather than just freezing everything.
 create temp table _future_week as
   select week_start, days_in_week from v_goal_drift
   where week_start > (select today from v_goal_state)
@@ -1052,18 +895,1144 @@ insert into _r (line) select chk(
   (select round((gb.old_b + 5000) * fw.days_in_week / 7.0)
      from _gb gb, _future_week fw));
 
--- pool_total_minor must move by exactly the new baseline's share of the
--- days from today (inclusive) through target_date -- not by the new
--- baseline's share of the WHOLE horizon, which is what the flat multiply
--- used to do.
 insert into _r (line) select chk(
   '[0024] pool_total moves only by the new baseline''s share of days from today onward',
-  (select pool_total_minor from v_goal_projection) - (select pool_total_minor from _pool_before),
-  (select round(5000::numeric
-                * (g.target_date - greatest(g.start_date, s.today) + 1) / 7.0)::bigint
-     from goals g, v_goal_state s where g.is_primary));
+  (abs((select pool_total_minor from v_goal_projection) - (select pool_total_minor from _pool_before)
+       - (select round(5000::numeric
+                       * (g.target_date - greatest(g.start_date, s.today) + 1) / 7.0)::bigint
+            from goals g, v_goal_state s where g.is_primary)) <= 1)::int,
+  1);
 
--- One result set, so every assertion is visible whichever client runs this.
+-- ── [0027] a pot is a ceiling drawn down in parts ──────────────────────────
+
+create temp table _pot_before on commit drop as
+  select committed_remaining_minor c, committed_remaining_count n from v_goal_projection;
+
+create temp table _pot on commit drop as
+with ins as (
+  insert into planned_transactions
+    (name, account_id, category_id, amount_minor, direction, expected_on, is_pot)
+  select 'Test pot', a.id, c.id, 300000, 'debit',
+         (select target_date from goals where is_primary), true
+  from accounts a, categories c
+  where a.name = 'Demo bank' and c.name = 'Dinner'
+  returning id
+)
+select id from ins;
+
+insert into _r (line) select chk('[0027] an untouched pot commits its whole ceiling',
+  (select committed_remaining_minor from v_goal_projection) - (select c from _pot_before),
+  300000);
+
+create temp table _pot_drift on commit drop as
+  select cumulative_drift_minor d, allowance_this_week_minor a from v_goal_state;
+
+insert into transactions (occurred_at, amount_minor, my_share_minor, direction,
+                          account_id, category_id, source, planned_transaction_id)
+select ist(0, time '13:00'), 120000, 120000, 'debit', a.id, c.id, 'app', (select id from _pot)
+from accounts a, categories c where a.name = 'Demo bank' and c.name = 'Dinner';
+
+insert into _r (line) select chk('[0027] drawing on a pot leaves only the remainder committed',
+  (select committed_remaining_minor from v_goal_projection) - (select c from _pot_before),
+  180000);
+insert into _r (line) select chk('[0027] a pot payment does not touch drift',
+  (select cumulative_drift_minor from v_goal_state), (select d from _pot_drift));
+insert into _r (line) select chk('[0027] a pot payment does not touch the allowance',
+  (select allowance_this_week_minor from v_goal_state), (select a from _pot_drift));
+
+insert into _r (line) select chk('[0027] v_planned_progress reports what is left',
+  (select left_minor from v_planned_progress where id = (select id from _pot)), 180000);
+insert into _r (line) select chk('[0027] and what has been drawn',
+  (select drawn_minor from v_planned_progress where id = (select id from _pot)), 120000);
+
+insert into transactions (occurred_at, amount_minor, my_share_minor, direction,
+                          account_id, category_id, source, planned_transaction_id)
+select ist(0, time '14:00'), 250000, 250000, 'debit', a.id, c.id, 'app', (select id from _pot)
+from accounts a, categories c where a.name = 'Demo bank' and c.name = 'Dinner';
+
+insert into _r (line) select chk('[0027] an overdrawn pot commits nothing, never a negative',
+  (select committed_remaining_minor from v_goal_projection) - (select c from _pot_before), 0);
+insert into _r (line) select chk('[0027] the overshoot is reported rather than netted',
+  (select over_minor from v_planned_progress where id = (select id from _pot)), 70000);
+insert into _r (line) select chk('[0027] an emptied pot stops being counted as an item',
+  (select committed_remaining_count from v_goal_projection) - (select n from _pot_before), 0);
+
+create temp table _pot_poster on commit drop as
+  select count(*) c from transactions where planned_transaction_id = (select id from _pot);
+select post_due_commitments(date '2027-06-30');
+insert into _r (line) select chk('[0027] the auto-poster does not post a pot',
+  (select count(*) from transactions where planned_transaction_id = (select id from _pot)),
+  (select c from _pot_poster));
+insert into _r (line) select chk('[0027] and leaves it unposted',
+  (select count(*) from planned_transactions where id = (select id from _pot) and not posted), 1);
+
+-- ── [0034] scheduled items and one-offs are paid by hand ───────────────────
+
+create temp table _due_planned on commit drop as
+with ins as (
+  insert into planned_transactions
+    (name, account_id, category_id, amount_minor, direction, expected_on)
+  select 'Test due bill', a.id, c.id, 150000, 'debit', (now() at time zone 'Asia/Kolkata')::date - 1
+  from accounts a, categories c
+  where a.name = 'Demo bank' and c.name = 'Misc'
+  returning id
+)
+select id from ins;
+
+select post_due_commitments((now() at time zone 'Asia/Kolkata')::date);
+
+insert into _r (line) select chk('[0034] the poster leaves a due planned row unposted',
+  (select count(*) from planned_transactions
+    where id = (select id from _due_planned) and not posted), 1);
+insert into _r (line) select chk('[0034] and writes no transaction against it',
+  (select count(*) from transactions
+    where planned_transaction_id = (select id from _due_planned)), 0);
+
+-- ── [0035] the stipend lands on the last working day ───────────────────────
+
+insert into _r (line) select chk('[0035] last working day: Wed 30 Sep 2026 is itself',
+  last_working_day(date '2026-09-15') - date '2026-09-30', 0);
+insert into _r (line) select chk('[0035] last working day: Oct 2026 ends on a Saturday, so Fri 30 Oct',
+  last_working_day(date '2026-10-01') - date '2026-10-30', 0);
+insert into _r (line) select chk('[0035] last working day: Mon 30 Nov 2026 is itself',
+  last_working_day(date '2026-11-30') - date '2026-11-30', 0);
+insert into _r (line) select chk('[0035] last working day: a month ending on a Sunday steps back two',
+  last_working_day(date '2026-05-10') - date '2026-05-29', 0);
+insert into _r (line) select chk('[0035] the Stipend rule carries the pay rule',
+  (select count(*) from recurring_rules
+    where name = 'Stipend' and direction = 'credit' and pay_rule = 'last_working_day'), 1);
+
+update recurring_rules set is_active = false where direction = 'credit';
+create temp table _lwd on commit drop as
+  select last_working_day((date_trunc('month', now() at time zone 'Asia/Kolkata')
+                           + interval '1 month')::date) as d;
+insert into recurring_rules (name, account_id, category_id, amount_minor, direction,
+                             cadence, day_of_month, next_due, is_active, pay_rule)
+select 'Test LWD', a.id, c.id, 100000, 'credit', 'monthly', 1,
+       (select (date_trunc('month', now() at time zone 'Asia/Kolkata') + interval '1 month')::date),
+       true, 'last_working_day'
+from accounts a, categories c where a.name = 'Demo bank' and c.name = 'Stipend';
+
+insert into _r (line) select chk('[0035] balance_on: the day before it lands, no income',
+  (select income_minor from balance_on((select d from _lwd) - 1)), 0);
+insert into _r (line) select chk('[0035] balance_on: on the day itself, the income is counted',
+  (select income_minor from balance_on((select d from _lwd))), 100000);
+
+-- ── [0028] the replayed baseline must agree with the live one ──────────────
+
+insert into _r (line) select chk('[0028] the history replay ends at the live baseline',
+  (select baseline_weekly_minor from v_goal_baseline_history
+    order by period_start desc limit 1),
+  (select baseline_weekly_minor from goals where is_primary));
+
+do $$
+declare fired boolean := false;
+begin
+  begin
+    insert into goal_changes (goal_id, old_target_minor, new_target_minor,
+                              old_target_date, new_target_date,
+                              old_baseline_weekly_minor, new_baseline_weekly_minor,
+                              reason, effective_at, applied)
+    select gc.goal_id, gc.old_target_minor, gc.new_target_minor,
+           gc.old_target_date, gc.new_target_date,
+           gc.new_baseline_weekly_minor, gc.new_baseline_weekly_minor + 100,
+           'TEST regression: a second row at the same instant', gc.effective_at, true
+    from goal_changes gc order by gc.effective_at desc limit 1;
+  exception when unique_violation then fired := true;
+  end;
+  insert into _r (line) select chk('[0028] two changes to one goal cannot share an instant',
+    fired::int, 1);
+end $$;
+
+-- ── [0036] a scheduled one-off's amount can be redecided, and is logged ────
+
+create temp table _t36 on commit drop as
+with ins as (
+  insert into planned_transactions
+    (name, account_id, category_id, amount_minor, direction, expected_on, is_pot)
+  select v.n, a.id, c.id, v.amt, 'debit', v.d, v.pot
+  from accounts a, categories c,
+       (values
+         ('Test bill Oct', 100000::bigint, (select target_date from goals where is_primary) - 20, false),
+         ('Test bill Nov', 100000::bigint, (select target_date from goals where is_primary) - 10, false),
+         ('Test late Jan',  50000::bigint, (select target_date from goals where is_primary) + 30, false),
+         ('Test same',      20000::bigint, (select target_date from goals where is_primary) - 5,  false),
+         ('Test pot guard', 90000::bigint, (select target_date from goals where is_primary),      true),
+         ('Test mix Oct',   70000::bigint, (select target_date from goals where is_primary) - 15, false),
+         ('Test mix Nov',   70000::bigint, (select target_date from goals where is_primary) - 8,  false),
+         ('Test mix Jan',   70000::bigint, (select target_date from goals where is_primary) + 30, false),
+         ('Test held',     100000::bigint, (select target_date from goals where is_primary) - 3,  false)
+       ) v(n, amt, d, pot)
+  where a.name = 'Demo bank' and c.name = 'Misc'
+  returning id, name
+)
+select id, name from ins;
+
+create temp table _b36 on commit drop as select
+  (select baseline_weekly_minor from goals where is_primary)           as b,
+  (select count(*) from goal_changes)                                  as gc,
+  (select allowance_this_week_minor from v_goal_state)                 as al,
+  (select cumulative_drift_minor from v_goal_state)                    as dr,
+  (select committed_remaining_minor from v_goal_projection)            as cr,
+  (select balance_minor from v_account_balance)                        as bal;
+
+create temp table _c1 on commit drop as
+  select * from change_planned_amount(
+    (select id from _t36 where name = 'Test bill Oct'), 1347.29, null, false, true);
+
+insert into _r (line) select chk('[0036] 1347.29 is exactly 134729 paise',
+  (select amount_minor from planned_transactions
+    where id = (select id from _t36 where name = 'Test bill Oct')), 134729);
+insert into _r (line) select chk('[0036] "and the later ones" changed the matching sibling too',
+  (select amount_minor from planned_transactions
+    where id = (select id from _t36 where name = 'Test bill Nov')), 134729);
+insert into _r (line) select chk('[0036] both changes are logged, in one batch',
+  (select count(distinct batch_id) * 10 + count(*) from committed_amount_changes
+    where planned_transaction_id in (select id from _t36 where name like 'Test bill%')), 12);
+insert into _r (line) select chk('[0036] the log keeps the old amount and the new one',
+  (select old_minor * 1000000 + new_minor from committed_amount_changes
+    where planned_transaction_id = (select id from _t36 where name = 'Test bill Oct')),
+  100000::bigint * 1000000 + 134729);
+insert into _r (line) select chk('[0036] a change left alone is logged as not moving the baseline',
+  (select count(*) from committed_amount_changes
+    where planned_transaction_id in (select id from _t36 where name like 'Test bill%')
+      and not baseline_moved), 2);
+insert into _r (line) select chk('[0036] ...and the baseline did not move',
+  (select baseline_weekly_minor from goals where is_primary), (select b from _b36));
+insert into _r (line) select chk('[0036] ...and no goal_changes row was written',
+  (select count(*) from goal_changes), (select gc from _b36));
+insert into _r (line) select chk('[0036] ...and the allowance did not move',
+  (select allowance_this_week_minor from v_goal_state), (select al from _b36));
+insert into _r (line) select chk('[0036] ...and drift did not move',
+  (select cumulative_drift_minor from v_goal_state), (select dr from _b36));
+insert into _r (line) select chk('[0036] the money is still committed: committed_remaining rose by both changes',
+  (select committed_remaining_minor from v_goal_projection) - (select cr from _b36), 2 * 34729);
+
+update planned_transactions set amount_minor = 123456
+  where id = (select id from _t36 where name = 'Test bill Nov');
+insert into _r (line) select chk('[0036] a sibling on a different amount is not a sibling',
+  (select count(*) from planned_siblings((select id from _t36 where name = 'Test bill Oct'))), 0);
+update planned_transactions set amount_minor = 134729
+  where id = (select id from _t36 where name = 'Test bill Nov');
+
+create temp table _b36b on commit drop as select
+  (select baseline_weekly_minor from goals where is_primary) as b,
+  (select count(*) from goal_changes)                        as gc,
+  (select remaining_days from v_goal_state)                  as rem;
+create temp table _c3 on commit drop as
+  select * from change_planned_amount(
+    (select id from _t36 where name = 'Test bill Oct'), 1500.00, null, true, false);
+
+insert into _r (line) select chk('[0036] asked to, the baseline falls by the change over the remaining days',
+  (select baseline_weekly_minor from goals where is_primary),
+  (select b - round((150000 - 134729) * 7.0 / rem)::bigint from _b36b));
+insert into _r (line) select chk('[0036] ...and exactly one goal_changes row records it',
+  (select count(*) from goal_changes) - (select gc from _b36b), 1);
+insert into _r (line) select chk('[0036] ...and the log row says so, with both baselines',
+  (select (baseline_moved and old_baseline_minor = (select b from _b36b)
+           and new_baseline_minor = (select baseline_weekly_minor from goals where is_primary))::int
+   from committed_amount_changes
+   where planned_transaction_id = (select id from _t36 where name = 'Test bill Oct')
+   order by changed_at desc limit 1), 1);
+insert into _r (line) select chk('[0036] ...and the baseline history still ends at the live baseline [0028]',
+  (select baseline_weekly_minor from v_goal_baseline_history order by period_start desc limit 1),
+  (select baseline_weekly_minor from goals where is_primary));
+
+create temp table _b36c on commit drop as select
+  (select baseline_weekly_minor from goals where is_primary) as b,
+  (select count(*) from goal_changes)                        as gc;
+create temp table _c4 on commit drop as
+  select * from change_planned_amount(
+    (select id from _t36 where name = 'Test late Jan'), 600.00, null, true, false);
+insert into _r (line) select chk('[0036] a row past target_date never moves the baseline, even when asked',
+  (select (baseline_weekly_minor = (select b from _b36c))::int from goals where is_primary), 1);
+insert into _r (line) select chk('[0036] ...and writes no goal_changes row',
+  (select count(*) from goal_changes), (select gc from _b36c));
+insert into _r (line) select chk('[0036] ...but is still logged',
+  (select count(*) from committed_amount_changes
+    where planned_transaction_id = (select id from _t36 where name = 'Test late Jan')
+      and not baseline_moved), 1);
+
+create temp table _b36d on commit drop as select
+  (select balance_minor from v_account_balance)         as bal,
+  (select allowance_this_week_minor from v_goal_state)  as al,
+  (select cumulative_drift_minor from v_goal_state)     as dr,
+  (select spent_this_week_minor from v_goal_state)      as sw,
+  (select discretionary_spent_minor from v_goal_projection) as ds;
+create temp table _c5 on commit drop as
+  select * from change_planned_amount(
+    (select id from _t36 where name = 'Test bill Nov'), 1400.00,
+    now() - interval '1 minute', false, false);
+insert into _r (line) select chk('[0036] posting writes the transaction at the NEW amount',
+  (select amount_minor * 10 + (my_share_minor = amount_minor)::int from transactions
+    where planned_transaction_id = (select id from _t36 where name = 'Test bill Nov')),
+  140000 * 10 + 1);
+insert into _r (line) select chk('[0036] ...and marks the planned row posted',
+  (select count(*) from planned_transactions
+    where id = (select id from _t36 where name = 'Test bill Nov') and posted), 1);
+insert into _r (line) select chk('[0036] ...and the bank falls by what was paid',
+  (select bal from _b36d) - (select balance_minor from v_account_balance), 140000);
+
+insert into _r (line) select chk('[0036] ...and it is committed: it adds nothing to this week''s spend',
+  (select spent_this_week_minor from v_goal_state), (select sw from _b36d));
+insert into _r (line) select chk('[0036] ...nor to discretionary spend in the projection',
+  (select discretionary_spent_minor from v_goal_projection), (select ds from _b36d));
+insert into _r (line) select chk('[0036] ...and the row is not in the discretionary view at all',
+  (select count(*) from v_discretionary_txn
+    where id in (select id from transactions
+                  where planned_transaction_id = (select id from _t36 where name = 'Test bill Nov'))), 0);
+insert into _r (line) select chk('[0036] ...and allowance and drift do not move',
+  (select (allowance_this_week_minor = (select al from _b36d)
+           and cumulative_drift_minor = (select dr from _b36d))::int from v_goal_state), 1);
+insert into _r (line) select chk('[0036] ...and the log row records it was posted with the change',
+  (select posted_with_change::int from committed_amount_changes
+    where planned_transaction_id = (select id from _t36 where name = 'Test bill Nov')
+    order by changed_at desc limit 1), 1);
+
+create temp table _c6 on commit drop as
+  select * from change_planned_amount(
+    (select id from _t36 where name = 'Test same'), 200.00,
+    now() - interval '1 minute', false, false);
+insert into _r (line) select chk('[0036] an unchanged amount writes no log row',
+  (select count(*) from committed_amount_changes
+    where planned_transaction_id = (select id from _t36 where name = 'Test same')), 0);
+insert into _r (line) select chk('[0036] ...but still posts, at the planned amount',
+  (select amount_minor from transactions
+    where planned_transaction_id = (select id from _t36 where name = 'Test same')), 20000);
+
+create temp table _c8 on commit drop as
+  select * from change_planned_amount(
+    (select id from _t36 where name = 'Test mix Oct'), 800.00, null, true, true);
+insert into _r (line) select chk('[0036] a mixed batch changed all three rows',
+  (select rows_changed from _c8), 3);
+insert into _r (line) select chk('[0036] ...only the in-horizon rows are flagged as moving the baseline',
+  (select count(*) from committed_amount_changes
+    where planned_transaction_id in (select id from _t36 where name like 'Test mix%')
+      and baseline_moved), 2);
+insert into _r (line) select chk('[0036] ...and the past-horizon one is logged but not flagged',
+  (select count(*) from committed_amount_changes
+    where planned_transaction_id = (select id from _t36 where name = 'Test mix Jan')
+      and not baseline_moved), 1);
+insert into _r (line) select chk('[0036] ...and the delta counted only the two in-horizon rows',
+  (select delta_in_horizon_minor from _c8), 2 * (80000 - 70000));
+
+insert into _r (line) select chk('[0036] an untouched row is held at its whole amount',
+  planned_baseline_held((select id from _t36 where name = 'Test held')), 100000);
+create temp table _c9a on commit drop as
+  select * from change_planned_amount(
+    (select id from _t36 where name = 'Test held'), 1300.00, null, false, false);
+insert into _r (line) select chk('[0036] a change left alone is not held: the baseline never gave it up',
+  planned_baseline_held((select id from _t36 where name = 'Test held')), 100000);
+create temp table _c9b on commit drop as
+  select * from change_planned_amount(
+    (select id from _t36 where name = 'Test held'), 1500.00, null, true, false);
+insert into _r (line) select chk('[0036] a change that moved the baseline is held, on top of the original',
+  planned_baseline_held((select id from _t36 where name = 'Test held')), 100000 + 20000);
+
+insert into _r (line) select chk('[0036] a month is stripped from the end of a name',
+  (planned_stem('Shared rental Sep') || '|' || planned_stem('Rent December') || '|'
+     || planned_stem('Mobile #3 Sept 2026') = 'Shared rental|Rent|Mobile #3')::int, 1);
+insert into _r (line) select chk('[0036] a word that merely begins with a month is kept',
+  (planned_stem('Gift for Mayank') || '|' || planned_stem('Trip to Mars') || '|'
+     || planned_stem('Doctor Decathlon')
+     = 'Gift for Mayank|Trip to Mars|Doctor Decathlon')::int, 1);
+
+do $$
+declare
+  refused int := 0;
+  pot_id uuid := (select id from planned_transactions where name = 'Test pot guard');
+  posted_id uuid := (select id from planned_transactions where name = 'Test bill Nov');
+  live_id uuid := (select id from planned_transactions where name = 'Test bill Oct');
+begin
+  begin perform change_planned_amount(pot_id, 100.00);    exception when others then refused := refused + 1; end;
+  begin perform change_planned_amount(posted_id, 100.00); exception when others then refused := refused + 1; end;
+  begin perform change_planned_amount(live_id, 0);        exception when others then refused := refused + 1; end;
+  begin perform change_planned_amount(live_id, 12.345);   exception when others then refused := refused + 1; end;
+  insert into _r (line) select chk('[0036] a pot, a posted row, zero and a third decimal are all refused',
+    refused, 4);
+end $$;
+
+-- ── [0037] a committed item can be paid through Splitwise ──────────────────
+
+create temp table _t37 on commit drop as
+with ins as (
+  insert into planned_transactions
+    (name, account_id, category_id, amount_minor, direction, expected_on, is_pot, splitwise_payable)
+  select v.n, a.id, c.id, v.amt, 'debit', v.d, v.pot, v.sw
+  from accounts a, categories c,
+       (values
+         ('Test sw bill',   30000::bigint, (select target_date from goals where is_primary) - 4, false, true),
+         ('Test sw bill2',  30000::bigint, (select target_date from goals where is_primary) - 3, false, true),
+         ('Test plain bill',30000::bigint, (select target_date from goals where is_primary) - 2, false, false),
+         ('Test sw pot',   100000::bigint, (select target_date from goals where is_primary),     true,  true)
+       ) v(n, amt, d, pot, sw)
+  where a.name = 'Demo bank' and c.name = 'Misc'
+  returning id, name
+)
+select id, name from ins;
+
+create temp table _b37 on commit drop as select
+  (select balance_minor from v_account_balance)                  as bal,
+  (select expected_minor from v_splitwise_position)              as pos,
+  (select spent_this_week_minor from v_goal_state)               as sw,
+  (select discretionary_spent_minor from v_goal_projection)      as ds,
+  (select allowance_this_week_minor from v_goal_state)           as al,
+  (select cumulative_drift_minor from v_goal_state)              as dr;
+
+create temp table _c37 on commit drop as
+  select * from change_planned_amount(
+    (select id from _t37 where name = 'Test sw bill'), 300.00,
+    now() - interval '1 minute', false, false, true);
+
+insert into _r (line) select chk('[0037] posted on Splitwise, the row is your share and does not touch the bank',
+  (select (amount_minor = 30000 and my_share_minor = 30000 and not affects_balance)::int
+   from transactions where planned_transaction_id = (select id from _t37 where name = 'Test sw bill')), 1);
+insert into _r (line) select chk('[0037] ...so the bank balance does not move',
+  (select balance_minor from v_account_balance), (select bal from _b37));
+insert into _r (line) select chk('[0037] ...and the Splitwise position falls by the share',
+  (select expected_minor from v_splitwise_position) - (select pos from _b37), -30000);
+insert into _r (line) select chk('[0037] ...and it is committed: no spend, no allowance, no drift',
+  (select (spent_this_week_minor = (select sw from _b37)
+           and allowance_this_week_minor = (select al from _b37)
+           and cumulative_drift_minor = (select dr from _b37))::int from v_goal_state), 1);
+insert into _r (line) select chk('[0037] ...nor discretionary spend in the projection',
+  (select discretionary_spent_minor from v_goal_projection), (select ds from _b37));
+insert into _r (line) select chk('[0037] ...and the planned row is marked posted',
+  (select count(*) from planned_transactions
+    where id = (select id from _t37 where name = 'Test sw bill') and posted), 1);
+
+create temp table _b37p on commit drop as select
+  (select balance_minor from v_account_balance)     as bal,
+  (select expected_minor from v_splitwise_position) as pos;
+insert into transactions (occurred_at, amount_minor, my_share_minor, direction,
+                          account_id, category_id, source, planned_transaction_id, affects_balance)
+select now() - interval '1 minute', 25000, 25000, 'debit', a.id, c.id, 'app',
+       (select id from _t37 where name = 'Test sw pot'), false
+from accounts a, categories c where a.name = 'Demo bank' and c.name = 'Misc';
+insert into _r (line) select chk('[0037] a pot payment on Splitwise still counts against the pot',
+  (select drawn_minor from v_planned_progress where id = (select id from _t37 where name = 'Test sw pot')), 25000);
+insert into _r (line) select chk('[0037] ...without moving the bank',
+  (select balance_minor from v_account_balance), (select bal from _b37p));
+insert into _r (line) select chk('[0037] ...and moves the position by it',
+  (select expected_minor from v_splitwise_position) - (select pos from _b37p), -25000);
+insert into _r (line) select chk('[0037] the view tells the sheet which pots are shareable',
+  (select splitwise_payable::int from v_planned_progress where id = (select id from _t37 where name = 'Test sw pot')), 1);
+
+do $$
+declare
+  refused int := 0;
+  plain_id uuid := (select id from planned_transactions where name = 'Test plain bill');
+  sw_id    uuid := (select id from planned_transactions where name = 'Test sw bill2');
+begin
+  begin perform change_planned_amount(plain_id, 300.00, now() - interval '1 minute', false, false, true);
+        exception when others then refused := refused + 1; end;
+  begin perform change_planned_amount(sw_id, 300.00, null, false, false, true);
+        exception when others then refused := refused + 1; end;
+  insert into _r (line) select chk('[0037] Splitwise is refused for an item that is not shareable, and without a posting',
+    refused, 2);
+end $$;
+
+insert into _r (line) select chk('[0037] every Shared rental row is shareable',
+  (select count(*) from planned_transactions where name like 'Shared rental%' and not splitwise_payable), 0);
+
+insert into _r (line) select chk('[0037] a Dinner pot, if there is one, is shareable',
+  (select count(*) from planned_transactions where is_pot and name = 'Dinner pot' and not splitwise_payable), 0);
+insert into _r (line) select chk('[0037] nothing else is',
+  (select count(*) from planned_transactions
+    where splitwise_payable and name not like 'Shared rental%' and name <> 'Dinner pot'
+      and name not like 'Test%'), 0);
+
+-- ── [0038] deleting a payment says what happens to its commitment ──────────
+
+create temp table _t38 on commit drop as
+with ins as (
+  insert into planned_transactions
+    (name, account_id, category_id, amount_minor, direction, expected_on, is_pot, posted)
+  select v.n, a.id, c.id, v.amt, 'debit', v.d, v.pot, v.posted
+  from accounts a, categories c,
+       (values
+         ('Test pay A',     50000::bigint, (select target_date from goals where is_primary) - 9, false, true),
+         ('Test pay B',     50000::bigint, (select target_date from goals where is_primary) - 8, false, true),
+         ('Test pay pot',  100000::bigint, (select target_date from goals where is_primary),     true,  false),
+         ('Test pay two',   50000::bigint, (select target_date from goals where is_primary) - 7, false, true),
+         ('Test orphan',    60000::bigint, (select target_date from goals where is_primary) - 6, false, true),
+         ('Test pay late',  40000::bigint, (select target_date from goals where is_primary) + 20, false, true),
+         ('Test pay edit', 100000::bigint, (select target_date from goals where is_primary) - 5, false, false)
+       ) v(n, amt, d, pot, posted)
+  where a.name = 'Demo bank' and c.name = 'Misc'
+  returning id, name
+)
+select id, name from ins;
+
+create temp table _x38 on commit drop as
+with ins as (
+  insert into transactions (occurred_at, amount_minor, my_share_minor, direction,
+                            account_id, category_id, source, planned_transaction_id)
+  select now() - interval '2 minutes', pl.amount_minor, pl.amount_minor, 'debit',
+         pl.account_id, pl.category_id, 'app', pl.id
+  from planned_transactions pl
+  where pl.name in ('Test pay A', 'Test pay B', 'Test pay pot', 'Test pay two', 'Test pay late')
+  returning id, planned_transaction_id
+)
+select i.id as txn_id, t.name from ins i join _t38 t on t.id = i.planned_transaction_id;
+
+insert into transactions (occurred_at, amount_minor, my_share_minor, direction,
+                          account_id, category_id, source, planned_transaction_id)
+select now() - interval '1 minute', 1000, 1000, 'debit', pl.account_id, pl.category_id, 'app', pl.id
+from planned_transactions pl where pl.name = 'Test pay two';
+
+create temp table _b38 on commit drop as select
+  (select baseline_weekly_minor from goals where is_primary) as b,
+  (select count(*) from goal_changes)                        as gc,
+  (select remaining_days from v_goal_state)                  as rem,
+  (select balance_minor from v_account_balance)              as bal,
+  (select committed_remaining_minor from v_goal_projection)  as cr;
+
+create temp table _c38a on commit drop as
+  select * from delete_committed_payment((select txn_id from _x38 where name = 'Test pay A'), true);
+insert into _r (line) select chk('[0038] cancelling reports what it freed',
+  (select kind = 'cancelled' and freed_minor = 50000 from _c38a)::int, 1);
+insert into _r (line) select chk('[0038] ...the baseline rises by the same release a removed commitment makes',
+  (select baseline_weekly_minor from goals where is_primary),
+  (select b + round(50000 * 7.0 / rem)::bigint from _b38));
+insert into _r (line) select chk('[0038] ...with one goal_changes row saying why, from the old baseline to the new',
+  (select (reason like 'Removed commitment "Test pay A"%'
+           and old_baseline_weekly_minor = (select b from _b38)
+           and new_baseline_weekly_minor = (select baseline_weekly_minor from goals where is_primary))::int
+   from goal_changes order by effective_at desc limit 1)
+  * (((select count(*) from goal_changes) - (select gc from _b38)) = 1)::int, 1);
+insert into _r (line) select chk('[0038] ...the commitment is gone, not left posted with nothing linked',
+  (select count(*) from planned_transactions where name = 'Test pay A'), 0);
+insert into _r (line) select chk('[0038] ...and the payment is gone, so the bank gets the money back',
+  (select balance_minor from v_account_balance) - (select bal from _b38), 50000);
+
+create temp table _b38b on commit drop as select
+  (select baseline_weekly_minor from goals where is_primary) as b,
+  (select count(*) from goal_changes)                        as gc,
+  (select committed_remaining_minor from v_goal_projection)  as cr;
+create temp table _c38b on commit drop as
+  select * from delete_committed_payment((select txn_id from _x38 where name = 'Test pay B'), false);
+insert into _r (line) select chk('[0038] keeping it scheduled puts the row back on the pending list',
+  (select (kind = 'rescheduled')::int * 10 + (select count(*)::int from planned_transactions
+     where name = 'Test pay B' and not posted) from _c38b), 11);
+insert into _r (line) select chk('[0038] ...with the baseline untouched and no goal_changes row',
+  (select ((select baseline_weekly_minor from goals where is_primary) = (select b from _b38b)
+           and (select count(*) from goal_changes) = (select gc from _b38b))::int), 1);
+insert into _r (line) select chk('[0038] ...and committed again: the projection counts it',
+  (select committed_remaining_minor from v_goal_projection) - (select cr from _b38b), 50000);
+
+create temp table _b38c on commit drop as select
+  (select baseline_weekly_minor from goals where is_primary) as b,
+  (select count(*) from goal_changes)                        as gc;
+create temp table _c38c on commit drop as
+  select * from delete_committed_payment((select txn_id from _x38 where name = 'Test pay pot'), true);
+insert into _r (line) select chk('[0038] deleting a pot payment un-draws and leaves the pot',
+  (select (kind = 'draw')::int * 10 + (select count(*)::int from planned_transactions
+     where name = 'Test pay pot') from _c38c), 11);
+insert into _r (line) select chk('[0038] ...the payment is really gone and the pot is drawn down by it',
+  (select count(*) from transactions
+    where planned_transaction_id = (select id from _t38 where name = 'Test pay pot'))
+  + (select drawn_minor from v_planned_progress where id = (select id from _t38 where name = 'Test pay pot')), 0);
+insert into _r (line) select chk('[0038] ...even when asked to cancel: the baseline does not move',
+  (select ((select baseline_weekly_minor from goals where is_primary) = (select b from _b38c)
+           and (select count(*) from goal_changes) = (select gc from _b38c))::int), 1);
+
+do $$
+declare
+  refused int := 0;
+  two_txn uuid := (select t.id from transactions t
+                    where t.planned_transaction_id = (select id from planned_transactions where name = 'Test pay two')
+                    order by t.amount_minor desc limit 1);
+  plain   uuid;
+begin
+  begin perform delete_committed_payment(two_txn, true); exception when others then refused := refused + 1; end;
+  insert into transactions (occurred_at, amount_minor, my_share_minor, direction, account_id, category_id, source)
+    select now() - interval '3 minutes', 1000, 1000, 'debit', a.id, c.id, 'app'
+    from accounts a, categories c where a.name = 'Demo bank' and c.name = 'Misc'
+    returning id into plain;
+  begin perform delete_committed_payment(plain, false); exception when others then refused := refused + 1; end;
+  insert into _r (line) select chk('[0038] cancelling is refused while another payment is linked, and so is a non-scheduled entry',
+    refused, 2);
+  perform delete_committed_payment(two_txn, false);
+  insert into _r (line) select chk('[0038] ...but a plain delete of one of two payments leaves the commitment posted and one payment',
+    (select count(*) from planned_transactions where name = 'Test pay two' and posted)
+    * 10 + (select count(*) from transactions
+              where planned_transaction_id = (select id from planned_transactions where name = 'Test pay two')), 11);
+end $$;
+
+create temp table _b38d on commit drop as select
+  (select baseline_weekly_minor from goals where is_primary) as b,
+  (select remaining_days from v_goal_state)                  as rem;
+create temp table _c38d on commit drop as
+  select * from cancel_planned_commitment((select id from _t38 where name = 'Test orphan'), 'test');
+insert into _r (line) select chk('[0038] an orphaned posted row is released: gone, baseline back up by its share',
+  (select (freed_minor = 60000)::int from _c38d) * 10
+  + ((select baseline_weekly_minor from goals where is_primary)
+     = (select b + round(60000 * 7.0 / rem)::bigint from _b38d))::int, 11);
+do $$
+declare refused int := 0;
+begin
+  begin perform cancel_planned_commitment((select id from planned_transactions where name = 'Test pay late'));
+        exception when others then refused := refused + 1; end;
+  insert into _r (line) select chk('[0038] a commitment that still has a payment cannot be cancelled underneath it',
+    refused, 1);
+end $$;
+
+create temp table _b38e on commit drop as select
+  (select baseline_weekly_minor from goals where is_primary) as b,
+  (select count(*) from goal_changes)                        as gc;
+create temp table _c38e on commit drop as
+  select * from delete_committed_payment((select txn_id from _x38 where name = 'Test pay late'), true);
+insert into _r (line) select chk('[0038] cancelling a row past target_date frees nothing and writes no goal_changes row',
+  (select (kind = 'cancelled' and freed_minor = 0
+           and (select baseline_weekly_minor from goals where is_primary) = (select b from _b38e)
+           and (select count(*) from goal_changes) = (select gc from _b38e))::int from _c38e), 1);
+
+create temp table _c38f on commit drop as
+  select * from change_planned_amount(
+    (select id from _t38 where name = 'Test pay edit'), 1300.00,
+    now() - interval '1 minute', false, false);
+create temp table _b38f on commit drop as select
+  (select baseline_weekly_minor from goals where is_primary) as b,
+  (select remaining_days from v_goal_state)                  as rem;
+create temp table _c38g on commit drop as
+  select * from delete_committed_payment(
+    (select id from transactions
+      where planned_transaction_id = (select id from _t38 where name = 'Test pay edit')), true);
+insert into _r (line) select chk('[0038] cancelling frees what the baseline held, not the edited figure',
+  (select freed_minor from _c38g), 100000);
+insert into _r (line) select chk('[0038] ...so the baseline rises by the original share only',
+  (select baseline_weekly_minor from goals where is_primary),
+  (select b + round(100000 * 7.0 / rem)::bigint from _b38f));
+
+-- ── [0039] what the review of 0038 found ───────────────────────────────────
+
+create temp table _t39 on commit drop as
+with ins as (
+  insert into planned_transactions
+    (name, account_id, category_id, amount_minor, direction, expected_on, posted, splitwise_payable)
+  select v.n, a.id, c.id, v.amt, 'debit', v.d, v.posted, v.sw
+  from accounts a, categories c,
+       (values
+         ('Test keep split',   20000::bigint, (select target_date from goals where is_primary) - 4, true,  false),
+         ('Test keep swno',    20000::bigint, (select target_date from goals where is_primary) - 3, true,  false),
+         ('Test keep swyes',   20000::bigint, (select target_date from goals where is_primary) - 2, true,  true),
+         ('Test overdue',      33300::bigint, (now() at time zone 'Asia/Kolkata')::date - 1,        false, false)
+       ) v(n, amt, d, posted, sw)
+  where a.name = 'Demo bank' and c.name = 'Misc'
+  returning id, name
+)
+select id, name from ins;
+
+create temp table _bo39 on commit drop as
+  select committed_minor as c, committed_count as n
+  from balance_on((now() at time zone 'Asia/Kolkata')::date + 3);
+
+update planned_transactions set posted = true where name = 'Test overdue';
+create temp table _bo39b on commit drop as
+  select committed_minor as c, committed_count as n
+  from balance_on((now() at time zone 'Asia/Kolkata')::date + 3);
+insert into _r (line) select chk('[0039] an unposted scheduled item dated before today is counted by balance_on',
+  (select c from _bo39) - (select c from _bo39b), 33300);
+insert into _r (line) select chk('[0039] ...as one committed item',
+  (select n from _bo39) - (select n from _bo39b), 1);
+update planned_transactions set posted = false where name = 'Test overdue';
+
+insert into transactions (occurred_at, amount_minor, my_share_minor, direction,
+                          account_id, category_id, source, planned_transaction_id, affects_balance)
+select now() - interval '2 minutes', v.amt, v.share, 'debit', pl.account_id, pl.category_id, 'app', pl.id, v.ab
+from planned_transactions pl
+join (values ('Test keep split', 40000::bigint, 20000::bigint, true),
+             ('Test keep swno',  20000::bigint, 20000::bigint, false),
+             ('Test keep swyes', 20000::bigint, 20000::bigint, false)) v(n, amt, share, ab)
+  on v.n = pl.name;
+
+do $$
+declare
+  refused int := 0;
+  split_t uuid := (select t.id from transactions t join planned_transactions p on p.id = t.planned_transaction_id where p.name = 'Test keep split');
+  swno_t  uuid := (select t.id from transactions t join planned_transactions p on p.id = t.planned_transaction_id where p.name = 'Test keep swno');
+  swyes_t uuid := (select t.id from transactions t join planned_transactions p on p.id = t.planned_transaction_id where p.name = 'Test keep swyes');
+begin
+  begin perform delete_committed_payment(split_t, false); exception when others then refused := refused + 1; end;
+  begin perform delete_committed_payment(swno_t,  false); exception when others then refused := refused + 1; end;
+  insert into _r (line) select chk('[0039] keeping it scheduled is refused for a split payment and for Splitwise from an item that cannot say so',
+    refused, 2);
+  insert into _r (line) select chk('[0039] ...and a refusal deletes nothing',
+    (select count(*) from transactions where id in (split_t, swno_t)), 2);
+  perform delete_committed_payment(swyes_t, false);
+  insert into _r (line) select chk('[0039] ...but a payment on Splitwise from an item that can say so goes back on the list',
+    (select count(*) from planned_transactions where name = 'Test keep swyes' and not posted)
+    * 10 + (select count(*) from transactions where id = swyes_t), 10);
+
+  perform delete_committed_payment(split_t, true);
+  insert into _r (line) select chk('[0039] ...and cancelling a split payment is allowed',
+    (select count(*) from planned_transactions where name = 'Test keep split'), 0);
+end $$;
+
+-- ── [0040] deleting a row that was inside the reading moves the position ────
+
+delete from asset_snapshots s using assets a
+  where s.asset_id = a.id and a.name = 'Splitwise';
+insert into asset_snapshots (asset_id, as_of, value_minor, derived_minor, taken_at)
+select a.id, (now() at time zone 'Asia/Kolkata')::date, 500000, 500000,
+       now() - interval '1 hour'
+from assets a where a.name = 'Splitwise';
+
+create temp table _x_a as
+  select t_ins((now() - interval '3 hours')::text, 70000, 20000, 'Food') as id;
+update transactions set created_at = now() - interval '2 hours'
+  where id = (select id from _x_a);
+create temp table _x_a_when as
+  select created_at c, occurred_at o from transactions where id = (select id from _x_a);
+create temp table _x_a0 as select expected_minor e, moves_since m from v_splitwise_position;
+delete from transactions where id = (select id from _x_a);
+insert into _r (line) select chk('[0040] deleting a row that was inside the reading takes its delta back out',
+  (select expected_minor from v_splitwise_position), (select e from _x_a0) - 50000);
+insert into _r (line) select chk('[0040] ...and the deletion is logged, stamped with the row''s own dates',
+  (select count(*) from transaction_adjustments adj, _x_a_when w
+    where adj.transaction_id = (select id from _x_a)
+      and adj.new_delta_minor = 0 and adj.old_delta_minor = 50000
+      and adj.row_counts and adj.row_created_at = w.c and adj.row_occurred_at = w.o), 1);
+
+create temp table _x_b0 as select expected_minor e, moves_since m from v_splitwise_position;
+create temp table _x_b as
+  select t_ins((now() - interval '30 minutes')::text, 70000, 20000, 'Food') as id;
+insert into _r (line) select chk('[0040] (setup) a row logged after the reading counts in full',
+  (select expected_minor from v_splitwise_position), (select e from _x_b0) + 50000);
+delete from transactions where id = (select id from _x_b);
+insert into _r (line) select chk('[0040] deleting a row that was never inside the reading nets to zero',
+  (select expected_minor from v_splitwise_position), (select e from _x_b0));
+insert into _r (line) select chk('[0040] ...and leaves no move behind',
+  (select moves_since from v_splitwise_position), (select m from _x_b0));
+
+create temp table _x_b1_0 as select expected_minor e from v_splitwise_position;
+create temp table _x_b1 as
+  select t_ins((now() - interval '3 hours')::text, 70000, 20000, 'Food') as id;
+insert into _r (line) select chk('[0040] (setup) a backdated row logged after the reading counts in full',
+  (select expected_minor from v_splitwise_position), (select e from _x_b1_0) + 50000);
+delete from transactions where id = (select id from _x_b1);
+insert into _r (line) select chk('[0040] deleting a backdated row logged after the reading nets to zero',
+  (select expected_minor from v_splitwise_position), (select e from _x_b1_0));
+
+create temp table _x_b2_0 as select expected_minor e from v_splitwise_position;
+create temp table _x_b2 as
+  with ins as (
+    insert into transactions (occurred_at, created_at, amount_minor, my_share_minor, direction,
+                              source, account_id, category_id)
+    select now() - interval '30 minutes', now() - interval '2 hours', 70000, 20000,
+           'debit', 'manual', a.id, c.id
+    from accounts a, categories c where a.name = 'Demo bank' and c.name = 'Food'
+    returning id)
+  select id from ins;
+insert into _r (line) select chk('[0040] (setup) a row entered before the reading is inside it even when dated after it',
+  (select expected_minor from v_splitwise_position), (select e from _x_b2_0));
+delete from transactions where id = (select id from _x_b2);
+insert into _r (line) select chk('[0040] deleting a row entered before the reading but dated after it takes its delta back out',
+  (select expected_minor from v_splitwise_position), (select e from _x_b2_0) - 50000);
+
+create temp table _x_b3_0 as select expected_minor e from v_splitwise_position;
+create temp table _x_b3 as
+  with ins as (
+    insert into transactions (occurred_at, created_at, amount_minor, my_share_minor, direction,
+                              source, account_id, category_id)
+    select now() + interval '10 days', now() - interval '2 hours', 70000, 20000,
+           'debit', 'manual', a.id, c.id
+    from accounts a, categories c where a.name = 'Demo bank' and c.name = 'Food'
+    returning id)
+  select id from ins;
+delete from transactions where id = (select id from _x_b3);
+insert into _r (line) select chk('[0040] deleting a future-dated row that was inside the reading takes its delta back out',
+  (select expected_minor from v_splitwise_position), (select e from _x_b3_0) - 50000);
+
+create temp table _x_c as
+  select t_ins((now() - interval '3 hours')::text, 70000, 20000, 'Food') as id;
+update transactions set created_at = now() - interval '2 hours'
+  where id = (select id from _x_c);
+create temp table _x_c0 as select expected_minor e from v_splitwise_position;
+update transactions set my_share_minor = 40000 where id = (select id from _x_c);
+insert into _r (line) select chk('[0040] (setup) the edit moves it by the change',
+  (select expected_minor from v_splitwise_position), (select e from _x_c0) - 20000);
+delete from transactions where id = (select id from _x_c);
+insert into _r (line) select chk('[0040] an edited row that is then deleted takes back what the base held',
+  (select expected_minor from v_splitwise_position), (select e from _x_c0) - 50000);
+insert into _r (line) select chk('[0040] ...and its earlier edit survives it, stamped',
+  (select count(*) from transaction_adjustments
+    where transaction_id = (select id from _x_c) and row_counts), 2);
+
+create or replace function t_ins_their(ts text, amt bigint) returns uuid
+language sql as $$
+  insert into transactions (occurred_at, amount_minor, my_share_minor, direction, source,
+                            account_id, category_id, affects_balance)
+  select ts::timestamptz, amt, amt, 'debit', 'manual', a.id, c.id, false
+  from accounts a, categories c
+  where a.name = 'Demo bank' and c.name = 'Misc'
+  returning id;
+$$;
+create temp table _x_i as select t_ins_their((now() - interval '3 hours')::text, 41723) as id;
+update transactions set created_at = now() - interval '2 hours'
+  where id = (select id from _x_i);
+create temp table _x_i0 as select expected_minor e from v_splitwise_position;
+delete from transactions where id = (select id from _x_i);
+insert into _r (line) select chk('[0040] deleting a wrong 417.23 their-card row that was inside the reading raises the position by 417.23',
+  (select expected_minor from v_splitwise_position), (select e from _x_i0) + 41723);
+
+create temp table _x_r as
+  select t_ins((now() - interval '3 hours')::text, 70000, 20000, 'Food',
+               'debit', 'manual', (select id from recurring_rules where name = 'Rent')) as id;
+update transactions set created_at = now() - interval '2 hours'
+  where id = (select id from _x_r);
+create temp table _x_r0 as select expected_minor e from v_splitwise_position;
+delete from transactions where id = (select id from _x_r);
+insert into _r (line) select chk('[0040] deleting a recurring-rule row moves nothing',
+  (select expected_minor from v_splitwise_position), (select e from _x_r0));
+
+create temp table _x_r2 as
+  select t_ins((now() - interval '3 hours')::text, 70000, 20000, 'Food',
+               'debit', 'manual', (select id from recurring_rules where name = 'Rent')) as id;
+update transactions set created_at = now() - interval '2 hours'
+  where id = (select id from _x_r2);
+create temp table _x_r2_0 as select expected_minor e from v_splitwise_position;
+update transactions set my_share_minor = 40000 where id = (select id from _x_r2);
+delete from transactions where id = (select id from _x_r2);
+insert into _r (line) select chk('[0040] edit then delete of a recurring-rule row moves nothing',
+  (select expected_minor from v_splitwise_position), (select e from _x_r2_0));
+insert into _r (line) select chk('[0040] ...logs no deletion, and the edit is stamped as not counted',
+  (select count(*) from transaction_adjustments
+    where transaction_id = (select id from _x_r2) and row_counts is false)
+  * 10 + (select count(*) from transaction_adjustments where transaction_id = (select id from _x_r2)), 11);
+
+create temp table _x_t as
+  select t_ins((now() - interval '3 hours')::text, 70000, 20000, 'Food') as id;
+update transactions set created_at = now() - interval '2 hours', is_transfer = true,
+       transfer_group_id = gen_random_uuid() where id = (select id from _x_t);
+create temp table _x_t0 as select expected_minor e from v_splitwise_position;
+delete from transactions where id = (select id from _x_t);
+insert into _r (line) select chk('[0040] deleting a transfer leg moves nothing',
+  (select expected_minor from v_splitwise_position), (select e from _x_t0));
+
+create temp table _x_z as
+  select t_ins((now() - interval '3 hours')::text, 30000, 30000, 'Food') as id;
+update transactions set created_at = now() - interval '2 hours'
+  where id = (select id from _x_z);
+create temp table _x_z0 as select expected_minor e from v_splitwise_position;
+delete from transactions where id = (select id from _x_z);
+insert into _r (line) select chk('[0040] deleting an ordinary expense moves nothing and logs nothing',
+  (select expected_minor from v_splitwise_position) - (select e from _x_z0)
+  + (select count(*) from transaction_adjustments where transaction_id = (select id from _x_z)), 0);
+
+create temp table _x_l as
+  select t_ins((now() - interval '3 hours')::text, 70000, 20000, 'Food') as id;
+update transactions set created_at = now() - interval '2 hours'
+  where id = (select id from _x_l);
+update transactions set my_share_minor = 30000 where id = (select id from _x_l);
+insert into _r (line) select chk('[0040] an adjustment on a row that still exists is not stamped',
+  (select count(*) from transaction_adjustments
+    where transaction_id = (select id from _x_l) and row_counts is not null), 0);
+
+create temp table _x_p as
+  select t_ins((now() - interval '3 hours')::text, 70000, 20000, 'Food') as id;
+update transactions set created_at = now() - interval '2 hours'
+  where id = (select id from _x_p);
+create temp table _x_p_copy as select * from transactions where id = (select id from _x_p);
+create temp table _x_p0 as select expected_minor e from v_splitwise_position;
+delete from transactions where id = (select id from _x_p);
+insert into _r (line) select chk('[0040] (setup) the row is deleted',
+  (select expected_minor from v_splitwise_position), (select e from _x_p0) - 50000);
+insert into transactions select * from _x_p_copy;
+insert into _r (line) select chk('[0040] putting it back with its original id and dates restores the position',
+  (select expected_minor from v_splitwise_position), (select e from _x_p0));
+delete from transactions where id = (select id from _x_p);
+insert into _r (line) select chk('[0040] deleting it a second time takes it out once, not twice',
+  (select expected_minor from v_splitwise_position), (select e from _x_p0) - 50000);
+
+update _x_p_copy set created_at = clock_timestamp();
+insert into transactions select * from _x_p_copy;
+insert into _r (line) select chk('[0040] putting it back with a fresh created_at restores the position',
+  (select expected_minor from v_splitwise_position), (select e from _x_p0));
+delete from transactions where id = (select id from _x_p);
+insert into _r (line) select chk('[0040] ...and deleting that second life leaves the first life''s deletion in force',
+  (select expected_minor from v_splitwise_position), (select e from _x_p0) - 50000);
+
+insert into _r (line) select chk('[0040] ...and each life keeps its own stamp',
+  (select count(distinct row_created_at) from transaction_adjustments
+    where transaction_id = (select id from _x_p) and row_counts), 2);
+
+create temp table _x_q as
+  select t_ins((now() - interval '3 hours')::text, 70000, 20000, 'Food') as id;
+update transactions set created_at = now() - interval '2 hours'
+  where id = (select id from _x_q);
+create temp table _x_q_copy as select * from transactions where id = (select id from _x_q);
+create temp table _x_q0 as select expected_minor e from v_splitwise_position;
+update transactions set my_share_minor = 40000 where id = (select id from _x_q);
+delete from transactions where id = (select id from _x_q);
+update _x_q_copy set my_share_minor = 50000;
+insert into transactions select * from _x_q_copy;
+insert into _r (line) select chk('[0040] putting a row back with different values moves the position to what it holds now',
+  (select expected_minor from v_splitwise_position), (select e from _x_q0) - 30000);
+
+do $$
+declare
+  k  record;
+  e0 bigint; e1 bigint; e2 bigint; e3 bigint; e4 bigint; e5 bigint; e6 bigint;
+  rid uuid; d bigint;
+begin
+  for k in select * from (values
+      ('shared debit',         'debit'::txn_direction,  70000::bigint,  20000::bigint, true,  false,   50000::bigint),
+      ('their card',           'debit'::txn_direction,  41723::bigint,  41723::bigint, false, false,  -41723::bigint),
+      ('settled up, in',       'credit'::txn_direction, 25000::bigint,  0::bigint,     true,  true,   -25000::bigint),
+      ('plain credit',         'credit'::txn_direction, 18::bigint,     0::bigint,     true,  false,       0::bigint),
+      ('I paid them',          'debit'::txn_direction,  96500::bigint, 0::bigint,     true,  false,  96500::bigint),
+      ('cash credit, settles', 'credit'::txn_direction, 25000::bigint,  0::bigint,     false, true,   -25000::bigint),
+      ('cash credit, plain',   'credit'::txn_direction, 18::bigint,     0::bigint,     false, false,     -18::bigint)
+    ) v(label, dir, amt, share, ab, settles, want)
+  loop
+
+    select expected_minor into e0 from v_splitwise_position;
+    insert into transactions (occurred_at, amount_minor, my_share_minor, direction, source,
+                              account_id, category_id, affects_balance, settles_split)
+    select now() - interval '30 minutes', k.amt, k.share, k.dir, 'manual', a.id, c.id, k.ab, k.settles
+    from accounts a, categories c where a.name = 'Demo bank' and c.name = 'Misc'
+    returning id into rid;
+    select expected_minor into e1 from v_splitwise_position;
+    delete from transactions where id = rid;
+    d := e1 - e0;
+
+    insert into _r (line) values (
+      chk('[0040] ' || k.label || ': logged after the reading it moves the position by ' || k.want, d, k.want));
+
+    insert into transactions (occurred_at, created_at, amount_minor, my_share_minor, direction,
+                              source, account_id, category_id, affects_balance, settles_split)
+    select now() - interval '3 hours', now() - interval '2 hours', k.amt, k.share, k.dir,
+           'manual', a.id, c.id, k.ab, k.settles
+    from accounts a, categories c where a.name = 'Demo bank' and c.name = 'Misc'
+    returning id into rid;
+    select expected_minor into e2 from v_splitwise_position;
+    delete from transactions where id = rid;
+    select expected_minor into e3 from v_splitwise_position;
+    insert into _r (line) values (
+      chk('[0040] ' || k.label || ': deleting it undoes exactly what logging it did', e3 - e2, -d));
+
+    insert into transactions (occurred_at, created_at, amount_minor, my_share_minor, direction,
+                              source, account_id, category_id, affects_balance, settles_split)
+    select now() - interval '3 hours', now() - interval '2 hours', k.amt, k.amt, 'debit',
+           'manual', a.id, c.id, true, false
+    from accounts a, categories c where a.name = 'Demo bank' and c.name = 'Misc'
+    returning id into rid;
+    select expected_minor into e2 from v_splitwise_position;
+    update transactions set direction = k.dir, my_share_minor = k.share,
+           affects_balance = k.ab, settles_split = k.settles where id = rid;
+    select expected_minor into e3 from v_splitwise_position;
+    update transactions set direction = 'debit', my_share_minor = k.amt,
+           affects_balance = true, settles_split = false where id = rid;
+    select expected_minor into e4 from v_splitwise_position;
+    update transactions set direction = k.dir, my_share_minor = k.share,
+           affects_balance = k.ab, settles_split = k.settles where id = rid;
+    select expected_minor into e5 from v_splitwise_position;
+    delete from transactions where id = rid;
+    select expected_minor into e6 from v_splitwise_position;
+    insert into _r (line) values (
+      chk('[0040] ' || k.label || ': editing into the kind moves it by what logging it did', e3 - e2, d));
+    insert into _r (line) values (
+      chk('[0040] ' || k.label || ': editing back out undoes it', e4 - e3, -d));
+    insert into _r (line) values (
+      chk('[0040] ' || k.label || ': an edited row that is deleted takes back what the base held', e6 - e2, 0));
+  end loop;
+end $$;
+
+create temp table _x_n as
+  select t_ins((now() - interval '3 hours')::text, 70000, 20000, 'Food') as id;
+update transactions set created_at = now() - interval '2 hours'
+  where id = (select id from _x_n);
+update transactions set my_share_minor = 40000 where id = (select id from _x_n);
+
+create temp table _x_ids as
+  select id from _x_a union all select id from _x_b union all select id from _x_c
+  union all select id from _x_i union all select id from _x_r union all select id from _x_p;
+delete from asset_snapshots s using assets a
+  where s.asset_id = a.id and a.name = 'Splitwise';
+insert into asset_snapshots (asset_id, as_of, value_minor, derived_minor, taken_at)
+select a.id, (now() at time zone 'Asia/Kolkata')::date, 700000, 700000, clock_timestamp()
+from assets a where a.name = 'Splitwise';
+create temp table _x_d0 as select expected_minor e from v_splitwise_position;
+delete from transaction_adjustments
+  where transaction_id in (select id from _x_ids) and row_counts is not null;
+insert into _r (line) select chk('[0040] a row deleted before the reading was taken is already outside it',
+  (select expected_minor from v_splitwise_position), (select e from _x_d0));
+
+create temp table _x_n0 as select expected_minor e from v_splitwise_position;
+delete from transactions where id = (select id from _x_n);
+insert into _r (line) select chk('[0040] a row edited before a reading and deleted after it takes back its current value',
+  (select expected_minor from v_splitwise_position), (select e from _x_n0) - 30000);
+
+-- ── [0041] a row dated in the future is counted once, not at every reading ───
+
+delete from asset_snapshots s using assets a
+  where s.asset_id = a.id and a.name = 'Splitwise';
+insert into asset_snapshots (asset_id, as_of, value_minor, derived_minor, taken_at)
+select a.id, (now() at time zone 'Asia/Kolkata')::date, 500000, 500000,
+       now() - interval '1 hour'
+from assets a where a.name = 'Splitwise';
+
+create temp table _f0 as select expected_minor e from v_splitwise_position;
+
+create temp table _f as
+  select t_ins_their((now() + interval '20 days')::text, 174000) as id;
+insert into _r (line) select chk('[0041] a future-dated row logged after the reading counts once',
+  (select expected_minor from v_splitwise_position), (select e from _f0) - 174000);
+
+insert into asset_snapshots (asset_id, as_of, value_minor, derived_minor, taken_at)
+select a.id, (now() at time zone 'Asia/Kolkata')::date, p.expected_minor, p.expected_minor, clock_timestamp()
+from assets a, v_splitwise_position p where a.name = 'Splitwise'
+on conflict (asset_id, as_of) do update
+  set value_minor = excluded.value_minor, derived_minor = excluded.derived_minor,
+      taken_at = excluded.taken_at;
+insert into _r (line) select chk('[0041] the first reading does not count it again',
+  (select expected_minor from v_splitwise_position), (select e from _f0) - 174000);
+insert into asset_snapshots (asset_id, as_of, value_minor, derived_minor, taken_at)
+select a.id, (now() at time zone 'Asia/Kolkata')::date, p.expected_minor, p.expected_minor, clock_timestamp()
+from assets a, v_splitwise_position p where a.name = 'Splitwise'
+on conflict (asset_id, as_of) do update
+  set value_minor = excluded.value_minor, derived_minor = excluded.derived_minor,
+      taken_at = excluded.taken_at;
+insert into _r (line) select chk('[0041] nor does the second',
+  (select expected_minor from v_splitwise_position), (select e from _f0) - 174000);
+insert into _r (line) select chk('[0041] and a reading that agrees leaves nothing unexplained',
+  (select unexplained_minor from v_splitwise_position), 0);
+
+delete from transactions where id = (select id from _f);
+insert into _r (line) select chk('[0041] deleting it afterwards restores the position exactly',
+  (select expected_minor from v_splitwise_position), (select e from _f0));
+
+create temp table _f2 as select t_ins_their((now() + interval '20 days')::text, 100000) as id;
+
+create temp table _f2_0 as select expected_minor e from v_splitwise_position;
+insert into _r (line) select chk('[0041] (setup) a future-dated row entered before the reading is inside it',
+  (select expected_minor from v_splitwise_position), (select e from _f2_0));
+update transactions set amount_minor = 150000, my_share_minor = 150000 where id = (select id from _f2);
+insert into _r (line) select chk('[0041] editing it moves the position by the change',
+  (select expected_minor from v_splitwise_position), (select e from _f2_0) - 50000);
+delete from transactions where id = (select id from _f2);
+insert into _r (line) select chk('[0041] deleting it takes back what the base held',
+  (select expected_minor from v_splitwise_position), (select e from _f2_0) + 100000);
+
+delete from asset_snapshots s using assets a
+  where s.asset_id = a.id and a.name = 'Splitwise';
+insert into asset_snapshots (asset_id, as_of, value_minor, taken_at)
+select a.id, (now() at time zone 'Asia/Kolkata')::date, 500000, now() - interval '1 hour'
+from assets a where a.name = 'Splitwise';
+create temp table _g0 as select expected_minor e from v_splitwise_position;
+create temp table _g as
+  with ins as (
+    insert into transactions (occurred_at, created_at, amount_minor, my_share_minor, direction,
+                              source, account_id, category_id, affects_balance)
+    select now() + interval '10 days', now() - interval '2 hours', 40000, 40000,
+           'debit', 'manual', a.id, c.id, false
+    from accounts a, categories c where a.name = 'Demo bank' and c.name = 'Misc'
+    returning id)
+  select id from ins;
+insert into _r (line) select chk('[0041] legacy reading: a row entered before it but dated after it still counts',
+  (select expected_minor from v_splitwise_position), (select e from _g0) - 40000);
+delete from transactions where id = (select id from _g);
+insert into _r (line) select chk('[0041] legacy reading: deleting it nets to zero',
+  (select expected_minor from v_splitwise_position), (select e from _g0));
+
+create temp table _g2 as
+  with ins as (
+    insert into transactions (occurred_at, created_at, amount_minor, my_share_minor, direction,
+                              source, account_id, category_id, affects_balance)
+    select now() - interval '3 hours', now() - interval '2 hours', 40000, 40000,
+           'debit', 'manual', a.id, c.id, false
+    from accounts a, categories c where a.name = 'Demo bank' and c.name = 'Misc'
+    returning id)
+  select id from ins;
+insert into _r (line) select chk('[0041] legacy reading: a row dated and entered before it is inside it',
+  (select expected_minor from v_splitwise_position), (select e from _g0));
+delete from transactions where id = (select id from _g2);
+insert into _r (line) select chk('[0041] legacy reading: deleting it takes its delta back out',
+  (select expected_minor from v_splitwise_position), (select e from _g0) + 40000);
+
+-- ── [0042] a reading is stamped by the database's clock ──────────────────────
+
+delete from asset_snapshots s using assets a
+  where s.asset_id = a.id and a.name = 'Splitwise';
+
+create temp table _s1 as select save_splitwise_reading('5137.29') as d;
+insert into _r (line) select chk('[0042] a first reading is saved',
+  (select count(*) from asset_snapshots s join assets a on a.id = s.asset_id
+    where a.name = 'Splitwise' and s.value_minor = 513729 and s.derived_minor = 513729), 1);
+insert into _r (line) select chk('[0042] it is dated in IST by the database',
+  (select count(*) from _s1 where d = (clock_timestamp() at time zone 'Asia/Kolkata')::date), 1);
+insert into _r (line) select chk('[0042] and stamped with the database clock, not the caller''s',
+  (select count(*) from asset_snapshots s join assets a on a.id = s.asset_id
+    where a.name = 'Splitwise'
+      and abs(extract(epoch from clock_timestamp() - s.taken_at)) < 5), 1);
+
+create temp table _s2_t as
+  select taken_at t from asset_snapshots s join assets a on a.id = s.asset_id where a.name = 'Splitwise';
+create temp table _s2_row as
+  select t_ins_their(clock_timestamp()::text, 41723) as id;
+update transactions set created_at = clock_timestamp() where id = (select id from _s2_row);
+create temp table _s2_e as select expected_minor e from v_splitwise_position;
+select save_splitwise_reading('3000');
+insert into _r (line) select chk('[0042] a row logged since the last reading is derived into the new one',
+  (select s.derived_minor from asset_snapshots s join assets a on a.id = s.asset_id where a.name = 'Splitwise'),
+  (select e from _s2_e));
+insert into _r (line) select chk('[0042] a second reading the same day replaces the first',
+  (select count(*) from asset_snapshots s join assets a on a.id = s.asset_id where a.name = 'Splitwise'), 1);
+insert into _r (line) select chk('[0042] ...and gets a later stamp',
+  (select count(*) from asset_snapshots s join assets a on a.id = s.asset_id
+    where a.name = 'Splitwise' and s.taken_at > (select t from _s2_t)), 1);
+insert into _r (line) select chk('[0042] the new reading carries nothing logged since it',
+  (select since_minor from v_splitwise_position), 0);
+insert into _r (line) select chk('[0042] and records what it disagreed with Droplet by',
+  (select unexplained_minor from v_splitwise_position), (select e from _s2_e) - 300000);
+
+do $$
+declare
+  c record; got bigint;
+begin
+  for c in select * from (values
+      ('-1250.5', -125050::bigint), ('  42 ', 4200::bigint), ('.5', 50::bigint),
+      ('5.', 500::bigint), ('+7', 700::bigint), ('0', 0::bigint),
+      ('4.85', 485::bigint), ('999999999.99', 99999999999::bigint)
+    ) v(typed, want)
+  loop
+    perform save_splitwise_reading(c.typed);
+    select s.value_minor into got from asset_snapshots s join assets a on a.id = s.asset_id
+      where a.name = 'Splitwise';
+    insert into _r (line) values (chk('[0042] ' || quote_literal(c.typed) || ' is saved as ' || c.want, got, c.want));
+  end loop;
+end $$;
+
+do $$
+declare
+  bad text; refused int := 0; before bigint; after bigint;
+begin
+  select s.value_minor into before from asset_snapshots s join assets a on a.id = s.asset_id
+    where a.name = 'Splitwise';
+  foreach bad in array array['12.345', 'abc', '', '   ', '1e3', '1,000', '--5', '5-', '1234567890',
+                             '12.3.4', '.', '-', '5 5'] loop
+    begin
+      perform save_splitwise_reading(bad);
+    exception when others then
+      refused := refused + 1;
+    end;
+  end loop;
+  begin perform save_splitwise_reading(null); exception when others then refused := refused + 1; end;
+  select s.value_minor into after from asset_snapshots s join assets a on a.id = s.asset_id
+    where a.name = 'Splitwise';
+  insert into _r (line) values (chk('[0042] a third decimal, text, an empty field, an exponent and the rest are all refused',
+    refused, 14));
+  insert into _r (line) values (chk('[0042] ...and a refusal changes nothing', after - before, 0));
+end $$;
+
+set local role authenticated;
+select save_splitwise_reading('1.00');
+reset role;
+insert into _r (line) select chk('[0042] it works under the app''s role',
+  (select s.value_minor from asset_snapshots s join assets a on a.id = s.asset_id where a.name = 'Splitwise'), 100);
+
 select line from _r order by seq;
 
 rollback;

@@ -73,7 +73,7 @@ For "someone else paid", send **your share as the amount**. Their total is Split
 business, not this endpoint's.
 
 No `account` field: with one account, resolve `account_id` server-side by looking up
-`SBI Expense`. That removes a menu from the Shortcut and a whole class of error.
+the `ACCOUNT_NAME` setting (default `Demo bank`). That removes a menu from the Shortcut and a whole class of error.
 
 No `external_id` field, but an optional `request_id`. The Shortcut may send a string of
 up to 64 characters; the endpoint stores it as `external_id`, which rides the existing

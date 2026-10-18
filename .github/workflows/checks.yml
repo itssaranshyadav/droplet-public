@@ -1,0 +1,115 @@
+name: checks
+
+# Everything that used to run only when someone remembered to run it.
+#
+# Four suites existed and all four were manual, so a regression surfaced when a wrong
+# number was spotted on the phone rather than when it was written. Three of them found
+# real defects in one week -- the adjustment branch 0025 silently dropped, three stale
+# fixture dates, a contrast failure -- and each time they were run by hand, after the
+# fact. On a push they run before the deploy instead.
+#
+# Split into jobs on purpose: `static` needs nothing but node and fails in under a
+# minute, `browser` pulls a chromium download and takes several. A typo does not wait
+# on a browser to be told it is a typo.
+
+on:
+  push:
+    branches: [main]
+    # The nightly backup commits to backups/ and changes no code. Docs and markdown
+    # cannot fail a test either. Same list deploy.yml carries. supabase/ stays OUT of
+    # the list, so a migration-only push still gets types and the build -- the suite
+    # that would actually catch a broken migration runs by hand, see the foot of this
+    # file.
+    paths-ignore:
+      - 'backups/**'
+      - 'docs/**'
+      - '**/*.md'
+  pull_request:
+  workflow_dispatch:          # keep -- a check you cannot trigger by hand is one you cannot verify
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+
+      - name: Types
+        run: npx tsc --noEmit
+
+      # Arithmetic assertions over the one definition of discretionary spend. That rule lived
+      # longhand in four places once and all four disagreed on the same rows.
+      - name: Totals
+        run: node scripts/totals-test.mjs
+
+      # Reads the +05:30 offset out of the source at all four sites. A naive IST string
+      # lands 5h30m late and [FIX-6] then drops the row from the balance, silently.
+      - name: Timestamp offsets
+        run: node scripts/occurred-at-offset-test.mjs
+
+      - name: Ingest dates
+        run: node scripts/ingest-date-test.mjs
+
+      # saveSplitwise must hand the figure to the database and nothing else. A reading
+      # stamped with the phone's clock counts a change twice when the phone runs behind.
+      - name: Reading clock
+        run: node scripts/reading-clock-test.mjs
+
+      - name: Build
+        run: npm run build
+        env:
+          # Inert placeholders: CI compiles the app without accessing any database.
+          # Configure a separate Supabase project in .env.local when running the app.
+          VITE_SUPABASE_URL: https://example.supabase.co
+          VITE_SUPABASE_ANON_KEY: sb_publishable_example
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      - name: Chromium
+        run: npx playwright install --with-deps chromium
+
+      # a11y.mjs walks preview.html, which is a dev-only route and is not in dist --
+      # so this needs the dev server, not the build. Polled with curl rather than a
+      # fixed sleep: a sleep is either too short on a slow runner or wasted on a fast
+      # one, and this fails with a readable message instead of a connection refused.
+      - name: Dev server
+        env:
+          VITE_SUPABASE_URL: https://example.supabase.co
+          VITE_SUPABASE_ANON_KEY: sb_publishable_example
+        run: |
+          npm run dev -- --host 127.0.0.1 --port 5173 &
+          for i in $(seq 1 60); do
+            curl -sf http://127.0.0.1:5173 >/dev/null && exit 0
+            sleep 1
+          done
+          echo "::error::dev server did not answer on 5173 within 60s"
+          exit 1
+
+      # axe over every screen and both themes, plus the two checks axe will not make
+      # for itself: 44px touch targets and survival at 200% text.
+      - name: Accessibility
+        run: node scripts/a11y.mjs http://127.0.0.1:5173
+
+# The SQL suite remains manual and requires only a disposable test database.
+# It uses the public synthetic seed and fixed calendar horizon; see the suite guard.
+# Never add private database credentials or exports to this public workflow.
+#
+#   psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/regression.sql

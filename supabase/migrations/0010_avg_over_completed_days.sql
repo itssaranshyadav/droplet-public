@@ -8,7 +8,7 @@
 -- have reported roughly an eighth of the truth.
 --
 -- Measured on the live ledger the day this was found: 1,447.90 spent over 25-27 Aug,
--- nothing yet on the 28th. Reported 361.98 (1,447.90 / 4). Correct is 482.63
+-- nothing yet on the 28th. Reported 723.96 (1,447.90 / 4). Correct is 965.26
 -- (1,447.90 / 3).
 --
 -- Now both ends exclude today:

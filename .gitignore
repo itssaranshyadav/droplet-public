@@ -1,18 +1,25 @@
-# Secrets
+# Every real credential and local environment stays out of the public repo.
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 
-# Supabase
+# Supabase local and linked project state
 supabase/.temp/
 supabase/.branches/
 
-# Node
+# Dependencies and generated output
 node_modules/
 dist/
 *.tsbuildinfo
 
-# Personal/Local
-.claude/
+# Real ledgers, exports, and captures must never be published here.
+backups/
 shots/
+*.csv
 *.local.json
+.claude/
+.wrangler/
+README.pdf
+
+# Required PWA assets override broad global image ignores.
+!public/*.png

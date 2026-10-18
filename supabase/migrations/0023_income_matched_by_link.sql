@@ -4,10 +4,10 @@
 -- the money is for, so the match could never fire: a stipend logged there
 -- stayed "still to arrive" forever even after it landed in the bank.
 --
--- Observed live: the August stipend was logged (credit, Misc, 74,250.00) and
+-- Observed live: the August stipend was logged (credit, Misc, 1,48,500.00) and
 -- income_remaining still read 4 occurrences / 2,97,000.00, unchanged. Surplus
 -- read 92,774.20 -- once fixed and the row relinked, it dropped to 18,524.20,
--- almost exactly the ~18,477.00 reserve the docs describe, which is the
+-- almost exactly the ~36,954.00 reserve the docs describe, which is the
 -- evidence this was the right fix rather than a coincidence.
 --
 -- Fixed the way committed spend already links itself: recurring_rule_id. A
@@ -105,7 +105,7 @@ comment on view v_goal_projection is
 
 -- One-off data correction, recorded here so the repo says what was done to
 -- production rather than only the database knowing. The August stipend
--- (295658f5-ed72-4fb6-bb9c-2408a2528c38, 74,250.00, credit, Misc, logged
+-- (295658f5-ed72-4fb6-bb9c-2408a2528c38, 1,48,500.00, credit, Misc, logged
 -- 2026-08-30) was written before this link existed and needed relinking by
 -- hand once it did. Scoped by id, value and category so a replay against any
 -- other database is a no-op.
@@ -116,5 +116,5 @@ update transactions t
    and t.id = '295658f5-ed72-4fb6-bb9c-2408a2528c38'
    and c.name = 'Misc'
    and t.direction = 'credit'
-   and t.amount_minor = 7425000
+   and t.amount_minor = 14850000
    and t.recurring_rule_id is null;

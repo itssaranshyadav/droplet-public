@@ -13,7 +13,7 @@ since the last successful run. Check `backups/` on GitHub for the most recent
 
 ## What the backup contains
 
-`scripts/export.sh` writes twelve CSVs, one per table, into `backups/`. That is all of
+`scripts/export.sh` writes fourteen CSVs, one per table, into `backups/`. That is all of
 the data and none of the structure:
 
 | In the backup | Not in the backup | Where it actually lives |
@@ -36,6 +36,8 @@ Two structural details that matter when loading:
   it refunds. The fix is a two-pass load, below.
 
 ---
+
+> Public-copy note: keep backup CSVs private. The export and restore test now cover committed_amount_changes and transaction_adjustments as well. Since migration 0040, transaction_adjustments has no transaction foreign key; it can be loaded independently of transactions. Configure a separate project in .env.local; this repository has no production deploy or backup workflow.
 
 ## Scenario A — a few rows deleted by mistake
 
@@ -75,7 +77,7 @@ foreign keys against the result. What is untested is the project-level plumbing 
 ### 1. Create the project
 
 Supabase dashboard, new project, same region (`ap-south-1`). Note the new project ref —
-it replaces `dyiviqzvgxtvodihsqsh` everywhere below.
+use it in your own local environment and Shortcut configuration.
 
 ```bash
 npx supabase link --project-ref <new-ref>
@@ -153,7 +155,9 @@ the dashboard:
 \copy public.planned_transactions from 'backups/planned_transactions.csv' with (format csv, header)
 \copy public.goals                from 'backups/goals.csv'                with (format csv, header)
 \copy public.goal_changes         from 'backups/goal_changes.csv'         with (format csv, header)
+\copy public.committed_amount_changes from 'backups/committed_amount_changes.csv' with (format csv, header)
 \copy public.budgets              from 'backups/budgets.csv'              with (format csv, header)
+\copy public.transaction_adjustments from 'backups/transaction_adjustments.csv' with (format csv, header)
 ```
 
 `balance_reconciliations` needs its generated column excluded:
@@ -228,7 +232,7 @@ select name, target_minor, baseline_weekly_minor, start_date, target_date
 from goals where is_primary;
 ```
 
-Against the state at the time of writing: `Internship savings`, `14000000`, `442871`,
+Against the state at the time of writing: `Internship savings`, `28000000`, `885742`,
 `2026-08-25`, `2026-12-19`. If the baseline is wrong, every allowance the app shows will
 be wrong, and nothing else will complain — `goal_changes` is the audit trail that says
 what it should be.
@@ -256,8 +260,7 @@ $b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create
 npx supabase functions deploy ingest
 ```
 
-The anon key and project URL are inlined in `.github/workflows/deploy.yml` and in
-`.env.local`. Both change with a new project — update them, then push to `main`, which
+Configure your own publishable key and project URL in `.env.local`. If your private deployment workflow uses them, update it as well; that private workflow
 triggers the deploy.
 
 ### 8. Recreate your login
@@ -307,7 +310,7 @@ Finally open the app. Two screens between them touch every table the backup carr
 
 The one-number version of this used to be the Me tab's Landing card, which summed bank,
 Splitwise, stipends to come and commitments to post into a projected balance. Both the
-tab and the card are gone: the figure read about ₹18,477 high against a target measured
+tab and the card are gone: the figure read about ₹36,954 high against a target measured
 after bills that fall days past the goal date, so it looked like slack that was already
 owed. `v_goal_projection` still computes it. If you want that single reconciling total
 during a restore, ask the database for it directly:

@@ -62,27 +62,63 @@ export function Glyph({ name, discretionary = true, large = false }: {
   );
 }
 
-// Spending is gone as a destination: its list is mounted at the foot of Plan,
-// under the position the rows add up to.
-export type TabId = "today" | "insights" | "plan";
+// The ledger folded into Insights a second time [21 Sep 2026], and this time it
+// stays: the two screens were the same errand (the ledger is evidence for the
+// summaries above it) and having them a tab apart cost a whole tab for a list
+// that reads fine under a SectionHead. Two tabs now: the Health tab came out on
+// 7 Oct 2026 because it was not being used.
+export type TabId = "today" | "insights";
 
 export function TabIcon({ id }: { id: TabId }) {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
       {id === "today" && <g><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></g>}
       {id === "insights" && <g><path d="M4 16.5 9 11l3.5 3L20 6.5" /><path d="M4 20h16" /></g>}
-      {id === "plan" && <g><path d="M5 19V8.5l7-4.5 7 4.5V19" /><path d="M9.5 19v-5h5v5" /></g>}
     </svg>
   );
 }
 
-export function Icon({ name }: { name: "search" | "close" | "down" | "right" }) {
+/* One row of a list you can open: a name, a line of detail under it, a figure on
+   the right, and a chevron.
+   ──────────────────────────────────────────────────────────────────────────
+   Commitments and Income both shipped this as a .prow carrying an inline chip, and
+   both scrolled sideways inside the sheet. A flex item will not shrink below its own
+   content unless it is told it may, so a long chip -- "Monthly · next 20 Oct · ends
+   20 Dec" -- pushed the amount past the right edge and the sheet grew a horizontal
+   axis it should never have. `min-width: 0` on the growing half is the fix, and the
+   detail moves to its own line where it has room to wrap.
+
+   One component rather than the same markup four times, for the reason that keeps
+   coming up here: four copies is four chances to fix three of them. */
+export function ListRow({ name, meta, value, open, onClick }: {
+  name: string;
+  meta?: string;
+  value?: string;
+  open?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button type="button" className="prow listrow" aria-expanded={open} onClick={onClick}>
+      <span className="pmain">
+        <span className="pname">{name}</span>
+        {meta && <span className="pmeta">{meta}</span>}
+      </span>
+      <span className="trail">
+        {value && <span className="v num">{value}</span>}
+        <span className="go"><Icon name="right" /></span>
+      </span>
+    </button>
+  );
+}
+
+export function Icon({ name }: { name: "search" | "close" | "down" | "right" | "plus" }) {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
       {name === "search" && <g><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4 4" /></g>}
       {name === "close" && <path d="M6 6l12 12M18 6L6 18" />}
       {name === "down" && <path d="m7 10 5 5 5-5" />}
       {name === "right" && <path d="m9.5 6 6 6-6 6" />}
+      {name === "plus" && <path d="M12 5v14M5 12h14" />}
     </svg>
   );
 }
@@ -102,8 +138,14 @@ export function SectionHead({ title, aside, onAside }: {
   );
 }
 
-export function Card({ children, flush = false }: { children: ReactNode; flush?: boolean }) {
-  return <section className={"card" + (flush ? " flush" : "")}>{children}</section>;
+export function Card({ children, flush = false, className }: {
+  children: ReactNode; flush?: boolean; className?: string;
+}) {
+  return (
+    <section className={"card" + (flush ? " flush" : "") + (className ? " " + className : "")}>
+      {children}
+    </section>
+  );
 }
 
 export function Bar({ pct, tone = "accent" }: {

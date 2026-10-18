@@ -57,7 +57,7 @@ for (const [name, query, colorScheme] of shots) {
     content: ".scroller { position: static !important; overflow: visible !important; height: auto !important; }"
       + ".app { height: auto !important; overflow: visible !important; }"
       + ".tabbar { position: static !important; } .navbar { display: none !important; }"
-      + ".datehead { position: static !important; }",
+      + ".datehead { position: relative !important; top: auto !important; }",
   });
   await page.waitForTimeout(250);
   await page.screenshot({ path: `${out}/${name}.png`, fullPage: true });

@@ -1,6 +1,6 @@
 // Exercises every reachable path of /ingest against the deployed function.
 //
-//   INGEST_TOKEN=<token> node scripts/ingest-test.mjs
+//   INGEST_URL=<test-endpoint> INGEST_TOKEN=<token> node scripts/ingest-test.mjs
 //
 // The token never leaves your machine -- it is read from the environment, sent only
 // to your own endpoint, and never printed. Cases that need no token run either way,
@@ -16,7 +16,9 @@
 // Passing cases insert real rows. Their ids are printed at the end so they can be
 // deleted -- the ledger should not carry test spending.
 
-const URL = "https://dyiviqzvgxtvodihsqsh.supabase.co/functions/v1/ingest";
+const URL = process.env.INGEST_URL;
+if (!URL) throw new Error("Set INGEST_URL to your own test project ingest endpoint.");
+const ORIGIN = process.env.INGEST_TEST_ORIGIN ?? "http://localhost:5173";
 const TOKEN = process.env.INGEST_TOKEN ?? "";
 
 const json = (body, token = TOKEN) =>
@@ -58,14 +60,14 @@ const CASES = [
   // noticed until the app became a caller.
   { n: "CORS: preflight from the app's origin is answered", tok: false, status: 204,
     run: () => fetch(URL, { method: "OPTIONS", headers: {
-      origin: "https://droplet-9fu.pages.dev",
+      origin: ORIGIN,
       "access-control-request-method": "POST",
       "access-control-request-headers": "authorization,content-type",
     } }),
     also: (_b, res) => {
       const o = res.headers.get("access-control-allow-origin");
       const h = (res.headers.get("access-control-allow-headers") ?? "").toLowerCase();
-      if (o !== "https://droplet-9fu.pages.dev") return `allow-origin was "${o}"`;
+      if (o !== ORIGIN) return `allow-origin was "${o}"`;
       if (!h.includes("authorization")) return `allow-headers missing authorization: "${h}"`;
       return null;
     } },
@@ -85,11 +87,11 @@ const CASES = [
   { n: "CORS: an error response still carries the headers", tok: false, status: 401,
     err: "unauthorized",
     run: () => fetch(URL, { method: "POST", headers: {
-      origin: "https://droplet-9fu.pages.dev",
+      origin: ORIGIN,
       "content-type": "application/json",
       authorization: "Bearer not-the-token",
     }, body: JSON.stringify({ amount: 10, category: "Food" }) }),
-    also: (_b, res) => res.headers.get("access-control-allow-origin") === "https://droplet-9fu.pages.dev"
+    also: (_b, res) => res.headers.get("access-control-allow-origin") === ORIGIN
       ? null : "a 401 came back with no allow-origin; the browser cannot read it" },
 
   // --- everything below needs a valid token --------------------------------

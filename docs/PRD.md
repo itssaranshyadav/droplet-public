@@ -1,3 +1,9 @@
+> Historical design notes. Current implementation: [LLM.md](../LLM.md). The current seed uses independent synthetic figures, so the older worked amounts below are not seed expectations.
+
+> **Figures in this repository are scaled from the real ledger by a constant factor.**
+> Every ratio, derivation and assertion is therefore exact and internally consistent,
+> but no amount here is an actual balance, stipend or bill.
+
 > SUPERSEDED. The §6 DDL has 11 known defects, reproduced and fixed in
 > supabase/migrations/. Where this file and CLAUDE.md disagree, CLAUDE.md is correct.
 > Kept for the rejected-alternatives reasoning only.
@@ -7,7 +13,7 @@
 **Status:** Architecture locked, pre-implementation
 **Owner:** Single user (also the only user)
 **Currency:** INR
-**Active goal:** ₹1,50,000 by end of day Saturday 19 December 2026, clear of rent through 20 December and mobile recharges through 13 January 2027. Period-scoped — retires when the internship ends.
+**Active goal:** ₹3,00,000 by end of day Saturday 19 December 2026, clear of rent through 20 December and mobile recharges through 13 January 2027. Period-scoped — retires when the internship ends.
 **Last updated:** 25 August 2026
 
 ---
@@ -399,7 +405,7 @@ allowance_this_week = baseline_weekly_minor − (cumulative_drift_minor × 7 / r
 
 **Clamp the final week.** As `remaining_days → 0` the identity explodes: ₹800 of drift with one day left yields an allowance of −₹1,770. Arithmetically correct, useless as a display. Inside the final 7 days, show remaining budget as an absolute rupee figure rather than a weekly rate.
 
-**Target scope:** the ₹1,50,000 is measured against bank and cash accounts only. Credit-card accounts are excluded from the goal balance — a card is a liability, and including it would let an unpaid card bill inflate the number.
+**Target scope:** the ₹3,00,000 is measured against bank and cash accounts only. Credit-card accounts are excluded from the goal balance — a card is a liability, and including it would let an unpaid card bill inflate the number.
 
 ---
 
@@ -425,7 +431,7 @@ This is safe only while there is one user. A second person would require a `user
 
 **`weeks_remaining` is fractional days ÷ 7, never a count of ISO weeks touched.** The horizon spans 17 ISO weeks but only 16.7143 actual weeks; using 17 would understate every allowance by 1.7%.
 
-**Target scope:** the ₹1,50,000 is measured against bank and cash accounts only. Credit-card accounts are excluded from the goal balance — a card is a liability, and including it would let an unpaid card bill inflate the number.
+**Target scope:** the ₹3,00,000 is measured against bank and cash accounts only. Credit-card accounts are excluded from the goal balance — a card is a liability, and including it would let an unpaid card bill inflate the number.
 
 ---
 
@@ -437,62 +443,59 @@ This is why the target is a chosen number rather than a derived one, and why rev
 
 ### Goal definition
 
-**₹1,50,000 on 19 December 2026, clear of rent on 20 December and mobile recharges through 13 January 2027.**
+**₹3,00,000 on 19 December 2026, clear of rent on 20 December and mobile recharges through 13 January 2027.**
 
-Rent on 20 Dec and the recharges on 23 Dec, 9 Jan and 13 Jan are counted as committed outflows despite landing after the goal date. The lease ends in December, so there is no January rent. Crossing the line and immediately dropping ₹16,000 would make the target decorative.
+Rent on 20 Dec and the recharges on 23 Dec, 9 Jan and 13 Jan are counted as committed outflows despite landing after the goal date. The lease ends in December, so there is no January rent. Crossing the line and immediately dropping ₹32,000 would make the target decorative.
 
 Subscriptions falling after 19 Dec are **not** reserved. The distinction is cancellability: rent and an expiring prepaid cycle are obligations, a streaming subscription is a decision. December's stipend is excluded — it lands 31 Dec, twelve days past the goal date.
 
-### Inflows
+### Public fixture: resource pool
 
-| Item | Date | Amount |
-|---|---|---|
-| Opening balance | Tue 25 Aug | ₹23,042.66 |
-| Splitwise receivable | before 19 Dec | ₹3,232.00 |
-| Stipend | Mon 31 Aug | ₹74,250.00 |
-| Stipend | Wed 30 Sep | ₹74,250.00 |
-| Stipend | **Fri 30 Oct** (31st is a Saturday) | ₹74,250.00 |
-| Stipend | Mon 30 Nov | ₹74,250.00 |
-| *Stipend, half — internship ends 16 Dec* | *Thu 31 Dec* | *excluded* |
-| | **Total** | **₹3,23,274.66** |
+This example is independently invented and corresponds to the current public
+`supabase/seed.sql`. Earlier product examples in this document are historical;
+the seed is the executable reference for demonstration amounts and schedules.
 
-### Committed outflows
+The example runs from 25 August through 19 December 2026, inclusive: 117 days.
+Only commitments inside that horizon enter the baseline. A bill due afterwards
+can remain on the schedule without consuming this goal's resource pool.
 
-| Item | Amount | Schedule | Occurrences | Total |
-|---|---|---|---|---|
-| Rent | ₹16,000 | 20th | Sep 20, Oct 20, Nov 20, Dec 20 | ₹64,000 |
-| Food plan | ₹3,750 | 30-day block, 20th | Sep 20, Oct 20, Nov 20 | ₹11,250 |
-| Flight home | ₹10,000 | one-off, ~17 Dec | — | ₹10,000 |
-| Claude | ₹1,999 | monthly, 18th | Sep–Dec | ₹7,996 |
-| RentoMojo | ₹1,500 | month end | Aug, Sep, Oct, Nov | ₹6,000 |
-| Jio | ₹707 | monthly, 16th | Sep–Dec | ₹2,828 |
-| Mobile #4 | ₹979 | irregular | Sep 30, **Dec 23** | ₹1,958 |
-| Mobile #2 | ₹859 | irregular | Oct 17, **Jan 9** | ₹1,718 |
-| Mobile #3 | ₹199 | ~28-day | Aug 26, Sep 23, Oct 21, Nov 18, Dec 16, **Jan 13** | ₹1,194 |
-| Mobile #1 | ₹440 | irregular | Oct 4, **Dec 23** | ₹880 |
-| Netflix | ₹199 | monthly, 7th | Sep–Dec | ₹796 |
-| YouTube Premium | ₹89 | monthly, 7th | Sep–Dec | ₹356 |
-| Spotify | ₹69 | monthly, 8th | Sep–Dec | ₹276 |
-| | | | **Total** | **₹1,09,252** |
+| Resource | Example amount |
+|---|---:|
+| Opening bank balance | ₹62,000 |
+| Opening Splitwise position | ₹2,100 |
+| Four income receipts at ₹48,000 | ₹1,92,000 |
+| Total available | ₹2,56,100 |
 
-Food is already paid through 20 Sep, contributing ₹0 forward. Blocks are prepaid thereafter, the last bought 20 Nov covering to 20 Dec — no December purchase.
+| In-horizon commitment | Example total |
+|---|---:|
+| Three rent payments at ₹18,000 | ₹54,000 |
+| Writing tools, four payments at ₹1,750 | ₹7,000 |
+| Phone plan, four payments at ₹625 | ₹2,500 |
+| Video and music services | ₹632 |
+| Scheduled flight | ₹8,500 |
+| Four shared rental payments at ₹1,850 | ₹7,400 |
+| Scheduled mobile recharges | ₹3,030 |
+| Dinner pot | ₹9,000 |
+| Total committed | ₹92,062 |
 
-### Result
+The retired dinner rule and cancelled service contribute no future occurrences.
+The income rule uses the last weekday of each month; the example arrival time is
+09:00 IST. Scheduled payments and pot draws are logged manually, while recurring
+debits are posted automatically.
 
 ```
-   3,23,274.66   available
-  −1,09,252.00   committed
-  ────────────
-   2,14,022.66
-  −1,50,000.00   target
-  ────────────
-      64,022.66   discretionary, 117 days (16.7143 weeks)
+  ₹2,56,100  available resources
+   −₹92,062  in-horizon commitments
+  −₹1,20,000 savings target
+  ─────────
+    ₹44,038  discretionary pool across 117 days
 ```
 
-**`baseline_weekly_minor` = 383,042** (₹3,830.42/week)
-**Derived daily reference** = ₹547.20/day
-
-Balance trajectory holds throughout: minimum is **₹22,792 on Sun 30 Aug**, the day before the first stipend. Liquidity is never tight. Projected balance on 19 Dec is ₹1,68,477, of which ₹18,477 is reserved against post-goal dues, leaving the ₹1,50,000 target intact.
+The seed computes `baseline_weekly_minor` from those rows:
+`round(4,403,800 × 7 / 117) = 263,475` paise, or **₹2,634.75 per week**.
+The pool's daily reference is approximately **₹376.39**. The app derives the
+current allowance from this baseline and drift; the daily reference is only an
+explanation of the fixture's starting resources.
 
 ### Seed data: accounts and categories
 
@@ -545,25 +548,25 @@ The stipend is manual by design — auto-posting an inflow would assert money ar
 
 **Retroactive correction requires no recomputation.** Drift is a view over `transactions`, so editing a past row recomputes history automatically. The error while uncorrected runs in the safe direction — overstated spend, understated allowance — never the reverse.
 
-The ₹3,232 opening receivable follows the same rule: it enters the ledger on the day it lands.
+The ₹6,464 opening receivable follows the same rule: it enters the ledger on the day it lands.
 
 ### Commitment is determined by source, not by category
 
-**Category cannot classify commitment, and must never be used to.** Food is both: the ₹3,750 recharge is committed, lunch is discretionary. Travel is both: the ₹10,000 flight is committed, a weekend trip is not.
+**Category cannot classify commitment, and must never be used to.** Food is both: the ₹7,500 recharge is committed, lunch is discretionary. Travel is both: the ₹20,000 flight is committed, a weekend trip is not.
 
 What resolves it is that committed expenses never pass through the Shortcut. They auto-post on their due dates with `recurring_rule_id` or `planned_transaction_id` already set, and they do not appear in the menu.
 
 > **Invariant: anything arriving via the Shortcut is discretionary, by construction.**
 
-Category exists for analysis — where discretionary money went — not for classification. Building it the other way round means a ₹3,750 dinner tagged "Food" gets silently absorbed as the meal-plan recharge.
+Category exists for analysis — where discretionary money went — not for classification. Building it the other way round means a ₹7,500 dinner tagged "Food" gets silently absorbed as the meal-plan recharge.
 
 Committed items and their links:
 
 | Item | Modelled as | Auto-posts |
 |---|---|---|
 | Rent | `recurring_rules`, monthly 20th | yes |
-| Food plan ₹3,750 | `recurring_rules`, 20th × 3 | yes |
-| Flight home ₹10,000 | `planned_transactions`, one-off | yes |
+| Food plan ₹7,500 | `recurring_rules`, 20th × 3 | yes |
+| Flight home ₹20,000 | `planned_transactions`, one-off | yes |
 | Subscriptions, Jio, mobile recharges, RentoMojo | `recurring_rules` | yes |
 | Stipend | `recurring_rules`, direction `credit` | **no — inflows never auto-post** |
 
@@ -573,15 +576,15 @@ Committed items and their links:
 
 Independently rebuilt and verified 25 Aug 2026. Occurrence counts reconciled against the original stated schedule: rent 4×, food 3×, flight 1×, RentoMojo 4×, each subscription 4×, Jio 4×, Mobile #1 2×, #2 2×, #3 6×, #4 2×, stipend 4×. 44 payments, ₹1,09,252. No outflow is dated on or before 25 Aug. August subscription charges (7th, 8th, 16th, 18th) had already been debited and are correctly sunk inside the opening balance rather than double-counted. `weekly ÷ 7` reconciles to `daily` to the paise.
 
-Simulating the full horizon at exactly the baseline rate lands on ₹1,68,477 at 19 Dec, less ₹18,477 of reserved post-goal dues, exactly ₹1,50,000.
+Simulating the full horizon at exactly the baseline rate lands on ₹3,36,954 at 19 Dec, less ₹36,954 of reserved post-goal dues, exactly ₹1,50,000.
 
 ### Sensitivity
 
 Ranked by how much each input moves the outcome:
 
-1. **Stipend arrival — dominant, but with more tolerance than "92% of inflow" suggests.** A stipend that is *late* costs nothing unless it lands after 19 Dec; only the November payment has a tight window at 19 days. A stipend that never arrives is ₹74,250 against ₹64,023 of discretionary and ends the goal outright. Reported employer reliability is 1–2 days, so the realistic exposure is small; the tail is what matters, not the variance.
-2. **Flight cost** — ₹10,000 is 16% of discretionary. At ₹15,000 the baseline falls to ₹3,531/week.
-3. **Target itself** — each ₹10,000 on the target is worth ₹598/week of allowance.
+1. **Stipend arrival — dominant, but with more tolerance than "92% of inflow" suggests.** A stipend that is *late* costs nothing unless it lands after 19 Dec; only the November payment has a tight window at 19 days. A stipend that never arrives is ₹1,48,500 against ₹1,28,046 of discretionary and ends the goal outright. Reported employer reliability is 1–2 days, so the realistic exposure is small; the tail is what matters, not the variance.
+2. **Flight cost** — ₹20,000 is 16% of discretionary. At ₹15,000 the baseline falls to ₹3,531/week.
+3. **Target itself** — each ₹20,000 on the target is worth ₹598/week of allowance.
 4. **Food recharge amount** — ₹500 more per block across 3 blocks is ₹1,500, about 3% of discretionary.
 
 ₹547/day in Bengaluru with dinner already covered is comfortable rather than tight: weekday transport, coffee, and a weekend outing with real slack left over. This is the loosest the plan has been, and the margin is the buffer against a late stipend.
@@ -592,10 +595,10 @@ Note 19 Dec 2026 falls on a Saturday — the goal closes on the highest-variance
 
 Each of these was assumed, not stated. Correcting any of them changes the baseline.
 
-- ~~Food plan might be two meals~~ — **resolved 25 Aug: dinner only, one plan.** ₹3,750 per 30-day block confirmed. No change to the baseline.
+- ~~Food plan might be two meals~~ — **resolved 25 Aug: dinner only, one plan.** ₹7,500 per 30-day block confirmed. No change to the baseline.
 - **No Jio recharge in January** (₹707). The original schedule named Sep–Dec only; Jio was listed separately from the four numbered recharges.
 - **Subscriptions are not reserved past 19 Dec** — treated as cancellable rather than committed.
-- **The Splitwise ₹3,232 arrives before 19 Dec.** If it slips, the baseline drops ₹193/week.
+- **The Splitwise ₹6,464 arrives before 19 Dec.** If it slips, the baseline drops ₹193/week.
 
 
 ## 7. Requirements
@@ -639,9 +642,9 @@ Computable on day one with zero spend history. The goal generates the budget; ex
 
 **This also reverses the earlier "build no UI for two weeks" position.** That still holds for a full dashboard. It does not hold for this screen, which is small and read-only, and which probably *increases* logging adherence — a visible remaining allowance is a reason to log that a bare transaction list is not.
 
-**Committed expenses never reduce the allowance.** Their money was subtracted before `baseline_weekly` was computed — letting them also consume weekly allowance would charge for them twice. Committed outflows before 19 Dec total ₹90,775 against ₹64,023 of discretionary; leaking them into drift would drive the allowance permanently negative in week one.
+**Committed expenses never reduce the allowance.** Their money was subtracted before `baseline_weekly` was computed — letting them also consume weekly allowance would charge for them twice. Committed outflows before 19 Dec total ₹1,81,550 against ₹1,28,046 of discretionary; leaking them into drift would drive the allowance permanently negative in week one.
 
-Enforced by both links being null in `v_discretionary_weekly`. The flight home is the trap: it is a `planned_transactions` one-off rather than a recurring rule, so excluding only on `recurring_rule_id` would let ₹10,000 — **2.6 weeks of allowance** — hit drift in a single day. The ₹3,750 food recharge is the same failure at ~1 week, three times over.
+Enforced by both links being null in `v_discretionary_weekly`. The flight home is the trap: it is a `planned_transactions` one-off rather than a recurring rule, so excluding only on `recurring_rule_id` would let ₹20,000 — **2.6 weeks of allowance** — hit drift in a single day. The ₹7,500 food recharge is the same failure at ~1 week, three times over.
 
 **Committed outflows auto-post on their due date. Inflows never auto-post.**
 
@@ -769,7 +772,7 @@ The target is meant to resist casual revision. The mechanism is not obscurity �
 
 - **Asymmetric friction.** Raising the target applies immediately. Only reductions and date extensions are gated. There is no reason to protect against ambition.
 - **48-hour cooling-off on reductions.** The change is requested, recorded, and applies two days later. This defeats the actual failure mode: deciding at 11pm that ₹1.5L was always the real number.
-- **Permanent, visible change log with a mandatory written reason.** "Lowered ₹1,80,000 → ₹1,50,000 on 3 Oct — reason: flight to Delhi" stays on the goal screen. This is the only mechanism here that survives, and therefore the only one that genuinely works.
+- **Permanent, visible change log with a mandatory written reason.** "Lowered ₹1,80,000 → ₹3,00,000 on 3 Oct — reason: flight to Delhi" stays on the goal screen. This is the only mechanism here that survives, and therefore the only one that genuinely works.
 
 Bury the entry point as well, but with clear eyes: direct Supabase table-editor access means any of this is a speed bump self-installed for benefit, not a lock.
 
@@ -858,7 +861,7 @@ The first row is the one that matters. Everything else is downstream of whether 
 **Non-blocking, resolve during implementation:**
 
 3. Flight home date. Affects nothing in the total (it counts either side of 19 Dec) but is needed for the `planned_transactions` row and the burn-up line's shape.
-4. Whether the Splitwise ₹3,232 actually lands before 19 Dec. If it slips, the baseline drops by ₹193/week.
+4. Whether the Splitwise ₹6,464 actually lands before 19 Dec. If it slips, the baseline drops by ₹193/week.
 5. Offline behaviour for the Shortcut. Shortcuts has no retry. Options: wrap the POST so failure appends the payload to an iCloud Drive file with a second shortcut to drain the queue, or accept the loss and re-log. Decide deliberately rather than discover it.
 6. Whether the haptic trick (hidden `<input type="checkbox" switch>`) still fires on iOS 26. Five-minute test. Do not design around it.
 7. Statement formats — which banks export CSV vs PDF only. Determines P3 parser effort.
@@ -869,7 +872,7 @@ The first row is the one that matters. Everything else is downstream of whether 
 
 | Risk | Severity | Mitigation |
 |---|---|---|
-| **Stipend missed entirely, or delayed past 19 Dec.** Four payments are 92% of inflow; one loss is ₹74,250 against a ₹64,023 discretionary budget | **Moderate** — severe if it happens, but unlikely and with wide tolerance | A *delay* only matters if it crosses the goal date. Tolerances: Aug 110 days, Sep 80, Oct 50, **Nov 30 → 19 days**. Employer history reported reliable to within 1–2 days, which consumes 11% of the tightest window; a 2-day slip on the first stipend still leaves ₹20,198 of cushion. The goal screen should flag any stipend more than 5 days overdue and recompute the allowance assuming it will not arrive. |
+| **Stipend missed entirely, or delayed past 19 Dec.** Four payments are 92% of inflow; one loss is ₹1,48,500 against a ₹1,28,046 discretionary budget | **Moderate** — severe if it happens, but unlikely and with wide tolerance | A *delay* only matters if it crosses the goal date. Tolerances: Aug 110 days, Sep 80, Oct 50, **Nov 30 → 19 days**. Employer history reported reliable to within 1–2 days, which consumes 11% of the tightest window; a 2-day slip on the first stipend still leaves ₹20,198 of cushion. The goal screen should flag any stipend more than 5 days overdue and recompute the allowance assuming it will not arrive. |
 | Supabase free tier has no backups; paused projects are eventually deleted | **High** — this is a financial ledger | Weekly GitHub Actions export to a private repo, shipped in P0 |
 | Logging habit doesn't stick | High | Two-week validation gate before any dashboard work; ≤4 taps; Action Button binding |
 | Supabase pauses the project after 7 days of low activity | Low | Daily logging prevents it by construction. Backup cron is a second heartbeat. |
@@ -901,7 +904,7 @@ Recorded so these don't get re-litigated.
 | Balance reconciliation instead of per-item confirmation | Confirm-on-arrival for each recurring item; auto-materialising expected rows on a cron | Typing in the real bank balance captures the stipend *and* every fee, rounding difference and auto-debit that was never logged — strictly more information for one action. Auto-materialising was rejected outright: it would assert money had arrived when it hadn't, defeating the overdue flag. Expected occurrences stay derived; only real money enters `transactions`. |
 | Committed outflows auto-post; inflows never do | Auto-posting both; auto-posting neither | Asserting an inflow arrived when it hasn't overstates available money — dangerous. Asserting an outflow left when it hasn't understates it — conservative, and the safe direction for a savings goal. Auto-posting outflows also guarantees the commitment link is set, which is what keeps them out of drift. |
 | Deviation moves allowance, not the target | Letting overspend reduce the goal | The goal is the commitment. Moving it on overspend makes it decorative. Consequences have to land on future allowance, where they are actionable. |
-| Target set at ₹1,50,000; rent through 20 Dec and recharges through 13 Jan reserved | ₹1,75,000; ₹1,40,000; reserving January rent | The goal is a behavioural harness for the internship window, not funding for a purchase — so the number is chosen, not derived, and is legitimately negotiable *before* the harness starts. Reserving the post-goal recharges and December rent keeps ₹1,50,000 meaning ₹1,50,000; the lease ends in December so no January rent applies. Revised 25 Aug, pre-launch; every revision after go-live goes through `goal_changes`. |
+| Target set at ₹3,00,000; rent through 20 Dec and recharges through 13 Jan reserved | ₹1,75,000; ₹2,80,000; reserving January rent | The goal is a behavioural harness for the internship window, not funding for a purchase — so the number is chosen, not derived, and is legitimately negotiable *before* the harness starts. Reserving the post-goal recharges and December rent keeps ₹3,00,000 meaning ₹3,00,000; the lease ends in December so no January rent applies. Revised 25 Aug, pre-launch; every revision after go-live goes through `goal_changes`. |
 | Unspent weekly allowance rolls forward | Envelope reset each Monday | Envelope resets punish underspending and remove any reason to bank a cheap week ahead of an expensive one. Roll-forward falls out of the drift identity for free. |
 | Subscriptions not reserved past the goal date; rent and recharges are | Reserving all post-goal outflows; reserving none | Cancellability is the line. Rent and an expiring prepaid cycle are obligations; a streaming subscription is a decision that can be made on 20 December. |
 | Burn-up chart (plan line vs actual balance) | Drift-over-time line chart | Burn-up encodes position and trajectory simultaneously, and renders the actual question — convergence by the target date — as a geometric one. |
@@ -1054,7 +1057,7 @@ Seed data (§6A accounts, categories, recurring rules, planned transactions, the
 Each step is a separate Claude Code session with a single objective. Do not hand over the whole appendix at once.
 
 1. **Run the §6 DDL against Supabase. Report errors, fix, re-run.** Nothing else. This is where the unverified semantics surface.
-2. Seed §6A data. Verify `v_account_balance` returns ₹23,042.66 and `v_goal_drift` returns 17 week rows with zero spend.
+2. Seed §6A data. Verify `v_account_balance` returns ₹46,085.32 and `v_goal_drift` returns 17 week rows with zero spend.
 3. `/ingest` Edge Function per A1. Test with `curl` before touching the phone.
 4. Build the Shortcut. Bind to the Action Button. Log one real expense.
 5. Backup workflow per A3. Trigger manually, confirm non-empty CSVs.

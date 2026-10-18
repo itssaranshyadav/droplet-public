@@ -23,8 +23,8 @@ comment on column recurring_rules.until is
   'Last date this rule may post, inclusive. Null means indefinite.';
 
 -- Rent is the one rule that outlives the goal date, by one day. The 20 Dec charge is
--- real and is part of the 18,477.00 reserved so that the 1,40,000 target means
--- 1,40,000 clear -- see the landing projection note in CLAUDE.md. Everything else stops
+-- real and is part of the 36,954.00 reserved so that the 2,80,000 target means
+-- 2,80,000 clear -- see the landing projection note in CLAUDE.md. Everything else stops
 -- at the goal date, which lands each rule on its own last in-horizon charge:
 --
 --   Rent          20 Sep, 20 Oct, 20 Nov, 20 Dec      4 charges

@@ -41,7 +41,7 @@ create or replace view v_discretionary_weekly with (security_invoker = true) as
    and t.planned_transaction_id is null
    and (t.direction = 'debit' or (
         -- [FIX-9] A refund nets against drift only if its parent was discretionary.
-        -- Unfixed, a cancelled flight injects 10,000.00 of phantom underspend.
+        -- Unfixed, a cancelled flight injects 20,000.00 of phantom underspend.
         t.refund_of is not null and exists (
           select 1 from transactions p
           where p.id = t.refund_of

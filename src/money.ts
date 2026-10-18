@@ -61,6 +61,39 @@ export function addDays(iso: string, n: number): string {
   return new Date(Date.UTC(y, m - 1, d) + n * 86_400_000).toISOString().slice(0, 10);
 }
 
+// Whole paise from what was typed, with no float multiplication in the way (4.85 * 100
+// is 484.99999999999994 before anything rounds it) [invariant 1]. Digits with at most
+// two decimals, else null. For arithmetic the screen shows; the database does its own
+// conversion, as numeric.
+export function rupeesToPaise(typed: string): number | null {
+  const t = typed.trim();
+  if (!/^\d{1,9}(\.\d{1,2})?$/.test(t)) return null;
+  const [r, f = ""] = t.split(".");
+  return Number(r) * 100 + Number(f.padEnd(2, "0"));
+}
+
+// Step by calendar months, clamping to the end of the target month -- what
+// `date + interval '1 month'` does in Postgres, and what generate_series does
+// cumulatively (31 Aug -> 30 Sep -> 30 Oct). Date.UTC(y, m, 31) does not clamp: it
+// rolls 31 Aug over to 1 Oct, which skipped September in the Income sheet [0035].
+export function addMonths(iso: string, n: number): string {
+  const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
+  const first = new Date(Date.UTC(y, m - 1 + n, 1));
+  const eom = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth(), Math.min(d, eom)))
+    .toISOString().slice(0, 10);
+}
+
+// The last Monday-to-Friday of the month an ISO date falls in; last_working_day() in
+// SQL [0035]. Bank holidays are not modelled.
+export function lastWorkingDay(iso: string): string {
+  const [y, m] = iso.split("-").map(Number);
+  const eom = new Date(Date.UTC(y, m, 0));
+  const dow = eom.getUTCDay();               // 0 Sunday .. 6 Saturday
+  eom.setUTCDate(eom.getUTCDate() - (dow === 6 ? 1 : dow === 0 ? 2 : 0));
+  return eom.toISOString().slice(0, 10);
+}
+
 export function daysInclusive(fromIso: string, toIso: string): number {
   const p = (s: string) => {
     const [y, m, d] = s.slice(0, 10).split("-").map(Number);

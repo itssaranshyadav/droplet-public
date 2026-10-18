@@ -13,7 +13,7 @@
 import { chromium } from "playwright";
 
 const base = process.argv[2] ?? "http://localhost:5173";
-const REF = "dyiviqzvgxtvodihsqsh";
+const REF = process.env.SUPABASE_PROJECT_REF ?? "example";
 const KEY = `sb-${REF}-auth-token`;
 
 const b64url = (o) =>

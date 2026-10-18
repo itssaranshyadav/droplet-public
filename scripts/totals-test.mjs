@@ -30,6 +30,11 @@ await build({
 });
 const { categoryTotals, committedTotal, discretionaryTotal, sharePercents } =
   await import(pathToFileURL(out).href);
+const moneyOut = join(work, "money.mjs");
+await build({
+  entryPoints: ["src/money.ts"], bundle: true, format: "esm", outfile: moneyOut, logLevel: "silent",
+});
+const { addMonths, lastWorkingDay, rupeesToPaise } = await import(pathToFileURL(moneyOut).href);
 process.on("exit", () => rmSync(work, { recursive: true, force: true }));
 
 let pass = 0, fail = 0;
@@ -402,6 +407,64 @@ check("pct tiny slice not rounded away into a wrong sum", 100,
       .test(readFileSync(join("src", f), "utf8")));
   check("no raw-HTML sink in src/ (note field is attacker-controlled)",
         "[]", JSON.stringify(offenders));
+}
+
+// Month stepping and the stipend's pay day [0035]. The oracle walks days back from the
+// month end one at a time instead of computing an offset, and steps months by counting
+// forward through a calendar table, so it shares no arithmetic with the production code.
+{
+  const DIM = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  const leap = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  const dim = (y, m) => (m === 2 && leap(y) ? 29 : DIM[m - 1]);
+  const iso = (y, m, d) => `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  // 2026-01-01 is a Thursday; count days forward from it to find the weekday.
+  const weekday = (y, m, d) => {
+    let n = 0, yy = 2026, mm = 1, dd = 1;
+    const target = y * 10000 + m * 100 + d;
+    while (yy * 10000 + mm * 100 + dd < target) {
+      n++; dd++;
+      if (dd > dim(yy, mm)) { dd = 1; mm++; if (mm > 12) { mm = 1; yy++; } }
+    }
+    return (4 + n) % 7;                       // 0 Sun .. 6 Sat, Thursday = 4
+  };
+  const oracleLwd = (y, m) => {
+    let d = dim(y, m);
+    while ([0, 6].includes(weekday(y, m, d))) d--;
+    return iso(y, m, d);
+  };
+  // Every month of the horizon and a year either side: 2026 only, since the oracle
+  // counts forward from 2026-01-01.
+  const bad = [];
+  for (let m = 1; m <= 12; m++) {
+    const got = lastWorkingDay(iso(2026, m, 1));
+    if (got !== oracleLwd(2026, m)) bad.push(`${m}: ${got} vs ${oracleLwd(2026, m)}`);
+  }
+  check("lastWorkingDay agrees with a day-by-day oracle for every month of 2026", "[]", JSON.stringify(bad));
+  check("the stipend dates: Wed 30 Sep, Fri 30 Oct (31st is a Saturday), Mon 30 Nov",
+        "2026-09-30,2026-10-30,2026-11-30",
+        [lastWorkingDay("2026-09-30"), lastWorkingDay("2026-10-15"), lastWorkingDay("2026-11-01")].join(","));
+  // The bug this replaced: Date.UTC(y, m, 31) rolls 31 Aug into 1 Oct and skips September.
+  let step = "2026-08-31"; const walked = [];
+  for (let i = 0; i < 5; i++) { walked.push(step); step = addMonths(step, 1); }
+  check("stepping monthly from 31 Aug clamps rather than rolling over",
+        "2026-08-31,2026-09-30,2026-10-30,2026-11-30,2026-12-30", walked.join(","));
+  check("a leap day steps a year to 28 Feb", "2025-02-28", addMonths("2024-02-29", 12));
+  check("a 31st clamps into a short month, and December rolls the year",
+        "2026-02-28,2027-01-15", addMonths("2026-01-31", 1) + "," + addMonths("2026-12-15", 1));
+}
+
+// Typed rupees to whole paise with no float multiplication in the way [0036]. 4.85 * 100
+// is 484.99999999999994 in IEEE-754 before anything rounds it.
+{
+  const cases = [["812.37", 81237], ["813", 81300], ["4.85", 485], ["0.1", 10],
+                 ["0.07", 7], ["  12.5 ", 1250], ["1.234", null], ["", null],
+                 ["-1", null], ["1,234", null], ["1e3", null], ["12.", null]];
+  const bad = cases.filter(([t, want]) => rupeesToPaise(t) !== want)
+                   .map(([t, want]) => `${JSON.stringify(t)} -> ${rupeesToPaise(t)} (want ${want})`);
+  check("rupeesToPaise is exact and refuses anything but digits with up to two decimals",
+        "[]", JSON.stringify(bad));
+  check("the product really is inexact before rounding, which is why the string is split instead",
+        true, 4.85 * 100 !== 485);
 }
 
 // Number safety headroom, stated rather than assumed.

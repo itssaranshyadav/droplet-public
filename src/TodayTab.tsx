@@ -1,8 +1,8 @@
-import { addDays, dm, dmy, inr, istDate, num, weekday } from "./money";
+import { addDays, dm, dmy, inr, inrExact, istDate, num, weekday } from "./money";
 import type { DriftRow, GoalState, Txn } from "./api";
 import { signedMinor } from "./totals";
 import { WeekStrip, type DayPoint } from "./Chart";
-import { Card, SectionHead } from "./Bits";
+import { Card, Icon, SectionHead } from "./Bits";
 
 /* Today.
    ──────────────────────────────────────────────────────────────────────────
@@ -25,12 +25,16 @@ import { Card, SectionHead } from "./Bits";
    did: what was left of the week when the day began, over the days still to
    come. The allowance itself comes from v_goal_state and is never recomputed. */
 
-export default function TodayTab({ g, drift, txns, onAdd, onCredits }: {
+export default function TodayTab({ g, drift, txns, onAdd, onCredits, onOneOff,
+                                   onCommitments, onIncome }: {
   g: GoalState;
   drift: DriftRow[];
   txns: Txn[];
   onAdd: () => void;
   onCredits: () => void;
+  onOneOff: () => void;
+  onCommitments: () => void;
+  onIncome: () => void;
 }) {
   const allowance = num(g.allowance_this_week_minor);
   const spentWeek = num(g.spent_this_week_minor);
@@ -87,13 +91,15 @@ export default function TodayTab({ g, drift, txns, onAdd, onCredits }: {
   return (
     <>
       <section className={"dial" + (overToday ? " over" : "")}>
-        <svg viewBox="10 8 180 130" aria-hidden="true">
-          <path className="track" d="M 28.6 126 A 76 76 0 1 1 171.4 126" pathLength={100} />
+        {/* The approved gauge: a 330 x 215 viewBox, with a 16-unit stroke on both
+            the arc and its track (set in styles.css). */}
+        <svg viewBox="0 0 330 215" aria-hidden="true">
+          <path className="track" d="M 38 177 A 135 135 0 1 1 292 177" pathLength={100} />
           {/* Not rendered at zero. A zero-length dash with a round cap paints a
               dot, and the dash pattern repeats at pathLength, so an untouched
               budget drew a blue dot at each end of the arc. */}
           {dialPct > 0 && (
-            <path className="fill" d="M 28.6 126 A 76 76 0 1 1 171.4 126"
+            <path className="fill" d="M 38 177 A 135 135 0 1 1 292 177"
                   pathLength={100} strokeDasharray={`${dialPct} 100`} />
           )}
         </svg>
@@ -102,8 +108,9 @@ export default function TodayTab({ g, drift, txns, onAdd, onCredits }: {
           <span className="diallabel">left today</span>
         </div>
       </section>
-      <p className="dialfoot num">
-        {inr(todaySpent)} spent of {inr(todayBudget > 0 ? todayBudget : 0)}
+      <p className="dialfoot">
+        <b className="num">{inrExact(todaySpent)}</b> spent of{" "}
+        <b className="num">{inrExact(todayBudget > 0 ? todayBudget : 0)}</b>
       </p>
 
       <p className={"verdict" + (overToday ? " w" : "")}>
@@ -120,19 +127,29 @@ export default function TodayTab({ g, drift, txns, onAdd, onCredits }: {
           ? `to ${dmy(g.target_date)}`
           : `${dm(effFrom)} – ${dm(effTo)}`}
       />
-      <Card>
+      <Card className="todayweek">
         <WeekStrip points={points} />
+        {/* Spent and left as two labelled columns, with the allowance and its
+            progress immediately below. Same three figures as before; nothing here
+            is derived, and the allowance is still v_goal_state's. */}
+        <div className="weekfigs">
+          <div>
+            <span className="value num">{inrExact(spentWeek)}</span>
+            <span className="label">spent this week</span>
+          </div>
+          <div>
+            <span className="value num">{inrExact(Math.abs(remainingWeek))}</span>
+            <span className="label">
+              {remainingWeek >= 0 ? "left this week" : "over this week"}
+            </span>
+          </div>
+        </div>
         <div className="bar">
           <i className={remainingWeek < 0 ? "over" : ""}
              style={{ width: Math.max(0, Math.min(100, allowance > 0 ? (spentWeek / allowance) * 100 : 0)) + "%" }} />
         </div>
-        <p className="meta">
-          <span className="num">{inr(spentWeek)} of {inr(allowance)} spent</span>
-          <strong className="num">
-            {remainingWeek >= 0
-              ? `${inr(remainingWeek)} left`
-              : `${inr(-remainingWeek)} over`}
-          </strong>
+        <p className="sub">
+          Weekly allowance <b className="num">{inrExact(allowance)}</b>
         </p>
         {remainingWeek < 0 && (
           <p className="sub">
@@ -142,13 +159,60 @@ export default function TodayTab({ g, drift, txns, onAdd, onCredits }: {
       </Card>
 
       {/* Add expense first, because it is the thing that happens several times a
-          day. Credits is the same control that used to be buried in the account
-          sheet as "Settle up with a friend" -- money coming back is rare enough
-          not to lead, and common enough that hiding it behind an avatar was
-          wrong. Renamed because two of its three cases are not settlements at
-          all: a stipend paid by hand and a gift both arrive here. */}
-      <button type="button" className="btn spend" onClick={onAdd}>Add Expense</button>
-      <button type="button" className="btn credit" onClick={onCredits}>Credits</button>
+          day. The second button is the control that used to be buried in the
+          account sheet as "Settle up with a friend" -- rare enough not to lead,
+          common enough that hiding it behind an avatar was wrong.
+          It was called Credits while everything in it was money arriving. Paying
+          someone back is in it now [14 Sep 2026], so the name went back to what
+          it does: two of the three options square a debt, in one direction or the
+          other, and money in is the one that does not. */}
+      {/* Direction, as colour [17 Sep 2026]. Add Expense spends, so it is crimson;
+          Settle up is money coming back, so it is green. The button had the emerald
+          the dial uses for "you are under", which painted spending as the good
+          outcome -- the one thing on this screen that should never read as reward.
+          The material still carries the rank [rule 6]; the hue only says which way
+          the money goes. */}
+      <button type="button" className="btn hero" onClick={onAdd}>
+        <Icon name="plus" />
+        Add Expense
+      </button>
+      <button type="button" className="btn glass in" onClick={onCredits}>
+        Settle up
+        <span className="pill">Splitwise</span>
+      </button>
+
+      {/* The two above are money you are moving right now. These three open a sheet
+          to read before it offers anything to change, so they are one row of
+          capsules rather than three more full-width bars.
+
+          The one-off keeps its own control, and not because the screen had room
+          [17 Sep 2026]. It lived as a toggle inside Add Expense, then as the first
+          control inside Commitments, and was not found either time -- the second
+          was two taps behind a word that is not the word in your head. What you are
+          thinking having just booked a flight is "one-off", so that is what the
+          capsule says, and it opens the form directly rather than the list the form
+          sits in. Demoting it to a capsule is a change of rank, not of place: it is
+          still on Today, still one tap, still called what it is.
+
+          Commitments and Coming in also sit inside their own sheets as rows.
+          One sheet each, one implementation, opened from two places -- which is
+          navigation, not the two-write-paths problem the rest of this file keeps
+          guarding against. */}
+      <div className="quickrow">
+        <button type="button" className="qbtn out" onClick={onOneOff}>
+          Add a one-off
+        </button>
+        <button type="button" className="qbtn out" onClick={onCommitments}>
+          Commitments
+        </button>
+        {/* "Coming in", not "What's coming in" [17 Sep 2026]. The longer label was
+            the only one of the three that wrapped, which set the height of the whole
+            row and left the other two capsules half empty. Nothing is lost by the
+            shorter form -- the sheet it opens is titled Income and says the rest. */}
+        <button type="button" className="qbtn in" onClick={onIncome}>
+          Coming in
+        </button>
+      </div>
 
       {/* The Landing section lived here and said "on track to finish X clear of your
           target". Removed: the surplus it quoted is money already owed to bills that

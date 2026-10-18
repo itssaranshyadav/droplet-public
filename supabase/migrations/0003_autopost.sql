@@ -5,7 +5,7 @@
 -- you that you hold less than you do — the safe direction for a savings goal.
 --
 -- Auto-posting is also what guarantees the commitment link is set, and the link is
--- what keeps 1,09,252.00 of committed spend out of the weekly allowance.
+-- what keeps 2,18,504.00 of committed spend out of the weekly allowance.
 
 create extension if not exists pg_cron;
 

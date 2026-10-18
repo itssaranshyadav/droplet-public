@@ -1,3 +1,5 @@
+> Historical design notes. Current implementation: [LLM.md](../LLM.md). The current seed uses independent synthetic figures, so the older worked amounts below are not seed expectations.
+
 # Build order
 
 One session per step, one objective each. Do not hand over the whole repo at once —
@@ -43,7 +45,7 @@ Run `supabase/seed.sql`, then `supabase/tests/regression.sql`.
 **Exit test:** every line of the regression suite prints PASS, and
 
 ```sql
-select balance_minor from v_account_balance;   -- 2304266
+select balance_minor from v_account_balance;   -- 4608532
 select remaining_days, days_in_week, allowance_this_week_minor from v_goal_state;
                                                -- 117, 6, 328322
 ```

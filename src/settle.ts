@@ -1,4 +1,4 @@
-/* Someone squaring up what they owed you, in one place.
+/* Squaring up, in both directions, in one place.
    ──────────────────────────────────────────────────────────────────────────
    This was written out twice -- once in TxnSheet, once in AddSheet -- and the
    two copies had already begun to disagree, using different notes for the same
@@ -53,6 +53,42 @@ import type { Effect } from "./Bits";
                 that check is for. */
 export type SettleWay = "bank";
 
+/* The other direction, added 14 Sep 2026.
+   ──────────────────────────────────────────────────────────────────────────
+   Paying a friend back was reachable only as Add Expense with a share of zero. The
+   row it wrote was right; nothing about it was findable. "Where is the option to pay
+   someone through Splitwise" is the question that made the case -- asked by the one
+   person the app is built for, twice.
+
+   The row is unchanged, to the column. What changes is the door.
+
+     direction        debit -- money is leaving
+     my_share         0, always. None of this was your consumption: you ate your share
+                      on the day of the meal and it was charged then. This is what
+                      keeps a settlement out of every spend total and off the
+                      allowance [invariant: "you settle up" in Shared spend].
+     settles_split    NOT set. 0015's check refuses it on a debit, and rightly: on a
+                      debit the position is already decided by the share, because
+                      v_splitwise_position reads `amount - my_share` and a share of
+                      zero means the whole amount moves.
+     affects_balance  true. The money really left the account.
+
+   The position RISES by the full amount, which reads backwards and is not. What you
+   are owed is one net figure across everyone; a debt sits inside it as a negative, and
+   clearing it removes the negative. In a round example, owe someone 1,000 while
+   others owe you 5,000 and the net is 4,000; paying the debt raises the net to 5,000.
+
+   It only lands correctly when the bill that created the debt was logged here. If it
+   only ever existed in the Splitwise app there is no negative to cancel, and this
+   overstates the position by the whole amount -- that case is Plan's reading, not a
+   transaction.
+
+   THE CATEGORY IS STILL ASKED FOR. That is the whole reason the previous "I paid"
+   button was removed [see AddSheet]: it forced Misc, where Add Expense let the meal be
+   filed under what it was and found again in the category filter. A second door is an
+   improvement only if it is not the worse one. */
+export type SettlePaidWay = "bank";
+
 /* `effects` is what the screen shows: the three figures a row can touch, named
    in the same order every time, with "No change" written out rather than left
    off. `note` is what goes in the ledger. There is no prose any more -- the
@@ -71,6 +107,38 @@ export const SETTLE: Record<SettleWay,
     ],
   },
 };
+
+export const SETTLE_PAID: Record<SettlePaidWay,
+  { label: string; note: string; effects: Effect[] }> = {
+  bank: {
+    label: "Bank",
+    note: "Settled up, paid",
+    effects: [
+      { k: "Bank balance", v: "Falls by the full amount" },
+      { k: "This week's allowance", v: "No change" },
+      { k: "What you're owed", v: "Rises by the full amount" },
+    ],
+  },
+};
+
+/* What paying someone back writes. The same four fields as settlementReceived, with
+   direction and my_share doing the work -- which is why both live in this file and
+   neither is spelled out at a call site. */
+export function settlementPaid(
+  o: { amount: number; category?: string; note?: string; occurred_at?: string },
+): LogInput {
+  return {
+    amount: o.amount,
+    category: o.category ?? "Misc",
+    direction: "debit",
+    // Zero, so it reaches no spend total and no week [invariant 4's sibling]. Never a
+    // negative amount and never a credit: the money left, and the direction says so.
+    my_share: 0,
+    affects_balance: true,
+    note: o.note?.trim() || SETTLE_PAID.bank.note,
+    occurred_at: o.occurred_at,
+  };
+}
 
 /* The payload. `for` names the bill being settled when there is one, which is the
    only difference between recording this from a transaction and recording it from

@@ -38,8 +38,8 @@
 begin;
 
 create temp table param on commit drop as
-select 14000000::bigint as new_target_minor,          -- <<< the new target, in paise
-       ('Target lowered from 1,50,000 to 1,40,000; the 10,000 released is returned '
+select 28000000::bigint as new_target_minor,          -- <<< the new target, in paise
+       ('Target lowered from 3,00,000 to 2,80,000; the 20,000 released is returned '
         || 'to discretionary spend rather than banked, so the baseline rises with it')
                         as reason;                     -- <<< mandatory, and it is read
 

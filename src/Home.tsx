@@ -11,9 +11,12 @@ import { Card, SectionHead, Skeleton, TabIcon, type TabId } from "./Bits";
 import Sheet from "./Sheet";
 import TxnSheet from "./TxnSheet";
 import AddSheet, { SettleSheet } from "./AddSheet";
+import CommitmentsSheet, { AddCommitmentSheet } from "./CommitmentsSheet";
+import IncomeSheet from "./IncomeSheet";
 import TodayTab from "./TodayTab";
 import InsightsTab from "./InsightsTab";
-import PlanTab from "./PlanTab";
+import SpendingTab from "./SpendingTab";
+import { useHideOnScroll } from "./useHideOnScroll";
 
 type Load =
   | { s: "loading" }
@@ -24,7 +27,7 @@ type Load =
       rec: Reconciliation | null };
 
 const TABS: [TabId, string][] = [
-  ["today", "Today"], ["insights", "Insights"], ["plan", "Plan"],
+  ["today", "Today"], ["insights", "Insights"],
 ];
 
 export default function Home({ email }: { email: string }) {
@@ -33,12 +36,19 @@ export default function Home({ email }: { email: string }) {
   const [busy, setBusy] = useState(false);
   const [detail, setDetail] = useState<Txn | null>(null);
   const [settings, setSettings] = useState(false);
-  const [adding, setAdding] = useState<null | "expense" | "settle">(null);
+  /* Today's four buttons and Plan's two rows open the same four sheets, so the
+     state lives here rather than in either tab -- one owner, and the sheets keep
+     rendering over whichever tab is showing. */
+  const [adding, setAdding] = useState<
+    null | "expense" | "settle" | "commitments" | "addCommitment" | "income"
+  >(null);
   const [category, setCategory] = useState<string | null>(null);
   const [condensed, setCondensed] = useState(false);
   const [pull, setPull] = useState(0);
 
   const scroller = useRef<HTMLDivElement>(null);
+  // The tab bar leaves while you scroll down and returns on the first scroll back up.
+  const barAway = useHideOnScroll(scroller);
 
   // keepPrevious: a background refresh that fails leaves the last good numbers
   // on screen rather than replacing them with an error. Losing the network
@@ -180,26 +190,32 @@ export default function Home({ email }: { email: string }) {
               {tab === "today" && (
                 <TodayTab g={state.g} drift={state.drift} txns={state.txns}
                           onAdd={() => setAdding("expense")}
-                          onCredits={() => setAdding("settle")} />
+                          onCredits={() => setAdding("settle")}
+                          onOneOff={() => setAdding("addCommitment")}
+                          onCommitments={() => setAdding("commitments")}
+                          onIncome={() => setAdding("income")} />
               )}
               {tab === "insights" && (
-                <InsightsTab g={state.g} drift={state.drift} txns={state.txns}
-                             proj={state.proj} months={state.months}
-                             onCategory={(c) => { setCategory(c); setTab("plan"); }} />
-              )}
-              {tab === "plan" && (
-                <PlanTab g={state.g} nw={state.nw} proj={state.proj} sw={state.sw}
-                         rec={state.rec} txns={state.txns}
-                         category={category} onCategory={setCategory}
-                         onOpenTxn={setDetail}
-                         onSaved={() => void load(true)} />
+                <>
+                  <InsightsTab g={state.g} drift={state.drift} txns={state.txns}
+                               proj={state.proj} months={state.months}
+                               nw={state.nw} sw={state.sw} rec={state.rec}
+                               onSaved={() => void load(true)}
+                               // The ledger is the rest of this same tab now, so
+                               // picking a mover just filters it -- no tab to go to.
+                               onCategory={setCategory} />
+                  <SectionHead title="Transactions" />
+                  <SpendingTab g={state.g} txns={state.txns} category={category}
+                               onCategory={setCategory} onOpenTxn={setDetail} />
+                </>
               )}
             </>
           )}
         </main>
       </div>
 
-      <nav className="tabbar" aria-label="Sections">
+      <nav className={"tabbar" + (barAway ? " away" : "")} aria-label="Sections"
+           style={{ "--tab-count": TABS.length } as React.CSSProperties}>
         {TABS.map(([id, label]) => (
           <button key={id} type="button"
                   className={"tabitem" + (tab === id ? " on" : "")}
@@ -222,6 +238,16 @@ export default function Home({ email }: { email: string }) {
       {adding === "settle" && (
         <SettleSheet onClose={() => setAdding(null)} onSaved={() => void load(true)} />
       )}
+      {adding === "commitments" && (
+        <CommitmentsSheet onClose={() => setAdding(null)} onSaved={() => void load(true)} />
+      )}
+      {adding === "addCommitment" && (
+        <AddCommitmentSheet onClose={() => setAdding(null)}
+                            onSaved={() => void load(true)} />
+      )}
+      {adding === "income" && (
+        <IncomeSheet onClose={() => setAdding(null)} onSaved={() => void load(true)} />
+      )}
 
       {settings && (
         <Sheet title="Account" onClose={() => setSettings(false)}>
@@ -239,8 +265,9 @@ export default function Home({ email }: { email: string }) {
           </div>
           <p className="foot">
             The Shortcut logs what you paid for yourself. Anything shared — a split
-            bill, someone else's card — goes through Add Expense on Today. Money
-            coming back goes through Credits, beside it.
+            bill, someone else's card — goes through Add Expense on Today. Squaring
+            a debt either way, and money arriving for any other reason, goes through
+            Settle up beside it.
           </p>
           <button className="btn quiet" onClick={() => void supabase.auth.signOut()}>
             Sign out

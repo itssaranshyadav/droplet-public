@@ -41,9 +41,19 @@
 begin;
 
 create temp table param on commit drop as
-select 'RentoMojo%'::text  as name_like,
-       150000::bigint      as new_amount_minor,   -- <<< the new per-occurrence amount
-       date '2026-08-01'   as effective_from;     -- <<< earliest occurrence to change
+select null::text   as name_like,
+       null::bigint as new_amount_minor,   -- Set a positive per-occurrence amount in paise.
+       null::date   as effective_from;     -- Set the earliest occurrence to change.
+
+do $$
+begin
+  if exists (select 1 from param
+             where nullif(btrim(name_like), '') is null
+                or new_amount_minor is null or new_amount_minor <= 0
+                or effective_from is null) then
+    raise exception 'Set name_like, a positive new_amount_minor in paise, and effective_from at the top of this script';
+  end if;
+end $$;
 
 create temp table g on commit drop as select * from goals where is_primary;
 

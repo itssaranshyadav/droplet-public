@@ -18,7 +18,9 @@ import { readFileSync } from "node:fs";
 const TABLES = [
   "accounts", "categories", "merchants", "transactions", "budgets", "assets",
   "asset_snapshots", "recurring_rules", "planned_transactions", "goals",
-  "goal_changes", "balance_reconciliations",
+  "goal_changes", "balance_reconciliations", "committed_amount_changes",
+  // No foreign key since 0040, so it loads in any order and nothing to validate [0040].
+  "transaction_adjustments",
 ];
 
 // Generated columns cannot be written to, so they are excluded from the insert.
@@ -94,6 +96,7 @@ const FKS = [
   ["goals", "account_id", "accounts", "id"],
   ["goal_changes", "goal_id", "goals", "id"],
   ["balance_reconciliations", "account_id", "accounts", "id"],
+  ["committed_amount_changes", "planned_transaction_id", "planned_transactions", "id"],
 ];
 sql += "\n";
 for (const [t, col, ref, refcol] of FKS) {

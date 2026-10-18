@@ -1,5 +1,5 @@
 import { supabase } from "./supabase";
-import { num, istDate, mondayOf, addDays, daysInclusive } from "./money";
+import { num, istDate, mondayOf, addDays, addMonths, lastWorkingDay, daysInclusive } from "./money";
 
 // Shapes mirror the views exactly. Nothing here recomputes the allowance identity or
 // the per-week baseline — both live in SQL, and duplicating them in the client would
@@ -121,13 +121,21 @@ export type SplitwisePosition = {
   since_minor: number | string;
   expected_minor: number | string;
   moves_since: number;
+  // What a READING disagreed by [0032]. Zero when the last figure you entered
+  // matched what Droplet derived at that instant, and it stays zero however many
+  // rows are logged afterwards -- which is what makes it worth showing.
+  unexplained_minor: number | string;
+  // unexplained + since. Kept for the regression suite and for anything that wants
+  // the whole distance between the reading and the derivation.
+  gap_minor: number | string;
 };
 
 export async function fetchSplitwise(): Promise<SplitwisePosition[]> {
   const { data, error } = await supabase.from("v_splitwise_position").select("*");
   if (error) throw error;
   return assertMoney((data ?? []) as SplitwisePosition[],
-    ["confirmed_minor", "since_minor", "expected_minor"], "v_splitwise_position");
+    ["confirmed_minor", "since_minor", "expected_minor", "unexplained_minor"],
+    "v_splitwise_position");
 }
 
 export async function fetchNetWorth(): Promise<NetWorth[]> {
@@ -137,36 +145,29 @@ export async function fetchNetWorth(): Promise<NetWorth[]> {
     ["net_worth_minor", "cash_minor", "assets_minor"], "v_net_worth");
 }
 
-// Rupees in, paise stored. The rounding happens here for the same reason the ingest
-// endpoint does it server-side: 4.85 * 100 is 484.99999999999994 in IEEE-754.
-// Negative is legal and expected -- the position swings either way, and a negative
-// reading means you owe the group rather than the other way round.
-export async function saveSplitwise(rupees: number): Promise<string> {
-  if (!Number.isFinite(rupees)) throw new Error("Not a number");
-  const minor = Math.round(rupees * 100);
-  if (!Number.isSafeInteger(minor)) throw new Error("Out of range");
+/* Saving a Splitwise reading [0042].
+   ──────────────────────────────────────────────────────────────────────────
+   One call to the database, and the phone supplies the FIGURE and nothing else. It
+   used to upsert the snapshot itself with `taken_at: new Date().toISOString()` -- the
+   phone's clock -- while every row and adjustment it is compared against is stamped by
+   the server's. A phone a few seconds behind put a reading before a change it was taken
+   after, and the change counted twice: delete a wrong row, save the reading straight
+   away, and the position moved a second time.
 
-  const { data: asset, error: findErr } = await supabase
-    .from("assets").select("id").eq("name", "Splitwise").maybeSingle();
-  if (findErr) throw findErr;
-  if (!asset) throw new Error("No Splitwise asset row exists");
+   So the function does the lot, in one transaction: parses the rupees exactly as typed
+   (a third decimal is refused rather than rounded away [invariant 1]), re-reads what
+   Droplet derives at write time rather than trusting the screen [0025] -- otherwise
+   a stale tab left across a correction can count the corrected position twice --
+   and dates and stamps the reading with its own clock, in IST. A second reading the same
+   day replaces the first. Negative is legal and expected: the position swings either
+   way, and a negative reading means you owe the group.
 
-  // Today in IST, matching how every other date in this schema is bucketed.
-  const asOf = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-  // Upsert, so checking Splitwise twice in a day corrects the reading rather than
-  // failing on the (asset_id, as_of) primary key.
-  //
-  // taken_at is the instant, and it is what v_splitwise_position measures against
-  // [0019]. Without it the anchor was a date, so confirming a reading made every
-  // row logged later that same day invisible to the derived position -- the check
-  // went quiet until midnight, on the day you had just used it.
-  const { error } = await supabase
-    .from("asset_snapshots")
-    .upsert({ asset_id: asset.id, as_of: asOf, value_minor: minor,
-              taken_at: new Date().toISOString() },
-            { onConflict: "asset_id,as_of" });
-  if (error) throw error;
-  return asOf;
+   Nothing here may write `taken_at` or `as_of`. scripts/reading-clock-test.mjs reads this
+   function out of the source and fails the build if either comes back. */
+export async function saveSplitwise(rupees: string): Promise<string> {
+  const { data, error } = await supabase.rpc("save_splitwise_reading", { p_rupees: rupees });
+  if (error) throw new Error(error.message);
+  return String(data);
 }
 
 /* The bank balance you confirmed, and what Droplet derives.
@@ -329,7 +330,8 @@ function ingestError(code: unknown, body: unknown): string {
    second set of guards for no gain. RLS is the boundary either way.
 
    Rounded here, which the ingest contract does not permit for the amount --
-   but this is the same client-side conversion saveSplitwise already does, and
+   but saveReconciliation and the others here do the same client-side conversion
+   (saveSplitwise stopped when it became a server call [0042]), and
    the reason the rule exists (the Shortcut cannot do integer arithmetic) does
    not apply to a browser. The database still holds the check that matters:
    `my_share_minor <= amount_minor`. */
@@ -385,6 +387,73 @@ export async function deleteTransaction(id: string): Promise<void> {
   if (error) throw new Error(error.message);
 }
 
+/* Deleting the payment of a scheduled item [0038].
+   ──────────────────────────────────────────────────────────────────────────
+   A one-off is three records -- the planned row, the payment and a baseline movement --
+   and "Delete this entry" removed one of them. The row stayed, marked posted with
+   nothing linked, and the baseline kept its deduction, so re-adding the purchase
+   deducted a second time (Earphones, 5 Oct 2026). Deleting a payment is now one of two
+   decisions: cancel the commitment (the row goes, the baseline gets back what it holds)
+   or keep it scheduled (back on the pending list, baseline untouched). */
+export type PaymentCommitment = {
+  id: string; name: string; expected_on: string;
+  isPot: boolean;
+  /** Payments linked to it, this one included. */
+  payments: number;
+  /** Whether it can say "on Splitwise" when it is posted again [0037]. */
+  splitwisePayable: boolean;
+  /** What the baseline is holding for it, and what cancelling would do to the baseline. */
+  heldMinor: number;
+  oldBaseline: number; newBaseline: number;
+  /** False past the goal date, or with no days left to spread it over: nothing is freed. */
+  withinHorizon: boolean;
+};
+
+export async function fetchPaymentCommitment(plannedId: string): Promise<PaymentCommitment | null> {
+  const { data: p, error } = await supabase.from("planned_transactions")
+    .select("id,name,expected_on,is_pot,splitwise_payable").eq("id", plannedId).maybeSingle();
+  if (error) throw error;
+  if (!p) return null;
+  const { count, error: cErr } = await supabase.from("transactions")
+    .select("id", { count: "exact", head: true }).eq("planned_transaction_id", plannedId);
+  if (cErr) throw cErr;
+  const held = p.is_pot ? 0 : await plannedBaselineHeld(plannedId);
+  // The same arithmetic cancel_planned_commitment applies: held * 7 / remaining_days,
+  // rounded half away from zero, and nothing at all past the goal date or with no days
+  // left to spread it over [0038]. Not previewCommittedChange: it rounds a negative half
+  // the other way and has no such guard.
+  const goal = await fetchPrimaryGoal();
+  const remaining = remainingDaysNow(goal);
+  const frees = !p.is_pot && p.expected_on <= goal.target_date && remaining >= 1 && held > 0;
+  return {
+    id: p.id, name: p.name, expected_on: p.expected_on, isPot: p.is_pot,
+    payments: count ?? 0, splitwisePayable: p.splitwise_payable, heldMinor: held,
+    oldBaseline: goal.baseline_weekly_minor,
+    newBaseline: goal.baseline_weekly_minor + (frees ? roundHalfAway((held * 7) / remaining) : 0),
+    withinHorizon: frees,
+  };
+}
+
+export type PaymentDeleted = {
+  kind: "cancelled" | "rescheduled" | "draw" | "payment";
+  freedMinor: number; oldBaseline: number; newBaseline: number; name: string;
+};
+
+export async function deleteCommittedPayment(txnId: string, cancel: boolean):
+  Promise<PaymentDeleted> {
+  const { data, error } = await supabase.rpc("delete_committed_payment",
+    { p_txn: txnId, p_cancel: cancel });
+  if (error) throw new Error(error.message);
+  const r = (Array.isArray(data) ? data[0] : data) as Record<string, unknown>;
+  return {
+    kind: r.kind as PaymentDeleted["kind"],
+    freedMinor: num(r.freed_minor as number),
+    oldBaseline: num(r.old_baseline_minor as number),
+    newBaseline: num(r.new_baseline_minor as number),
+    name: String(r.planned_name ?? ""),
+  };
+}
+
 /* Manual commitments: adding one, and cancelling one.
    ──────────────────────────────────────────────────────────────────────────
    The Supabase table editor was P0's way to do both. Committed status comes
@@ -423,6 +492,9 @@ export type PlannedCommitment = {
   amount_minor: number | string;
   expected_on: string;
   posted: boolean;
+  /* Whether the sheet offers "On Splitwise" for this item [0037]. A scope, not a rule
+     about what a Splitwise posting means: RentoMojo and the dinner pot. */
+  splitwise_payable: boolean;
 };
 
 // Debit only. A cancellable "commitment" is spend, not the stipend -- freeing
@@ -442,13 +514,87 @@ export async function fetchRecurringRules(): Promise<RecurringRule[]> {
     .filter((r) => !(r.until && r.until < r.next_due));
 }
 
+// Pots are excluded [0027]. Every control on a pending row here acts on the WHOLE
+// amount -- post it, move it, remove it -- and none of the three means anything for a
+// ceiling that is drawn down in parts: posting one would charge the full ceiling on
+// top of what has already been paid out of it.
 export async function fetchPendingCommitments(): Promise<PlannedCommitment[]> {
   const { data, error } = await supabase.from("planned_transactions")
-    .select("id,name,amount_minor,expected_on,posted")
-    .eq("direction", "debit").eq("posted", false)
+    .select("id,name,amount_minor,expected_on,posted,splitwise_payable")
+    .eq("direction", "debit").eq("posted", false).eq("is_pot", false)
     .order("expected_on");
   if (error) throw error;
   return (data ?? []) as PlannedCommitment[];
+}
+
+/* A pot: one committed row paid in instalments rather than posted whole [0027].
+   ──────────────────────────────────────────────────────────────────────────
+   The dinner plan is the case it was built for. The money was subtracted before the
+   baseline was computed, so drawing on it must not touch the allowance [invariant 4]
+   -- which is exactly what a committed row does, and why each payment carries
+   `planned_transaction_id` rather than being an ordinary expense in a Dinner
+   category. Commitment is the link column, never the category [invariant 2]. */
+export type Pot = {
+  id: string;
+  name: string;
+  expected_on: string;
+  amount_minor: number | string;
+  drawn_minor: number | string;
+  left_minor: number | string;
+  over_minor: number | string;
+  draw_count: number;
+  last_drawn_on: string | null;
+  splitwise_payable: boolean;
+};
+
+export async function fetchPots(): Promise<Pot[]> {
+  const { data, error } = await supabase.from("v_planned_progress")
+    .select("id,name,expected_on,amount_minor,drawn_minor,left_minor,over_minor,draw_count,last_drawn_on,splitwise_payable")
+    .eq("is_pot", true).order("expected_on");
+  if (error) throw error;
+  return (data ?? []) as Pot[];
+}
+
+/* Drawing on a pot. Committed by the link column, so it never reaches drift and
+   never moves the allowance.
+
+   Overdrawing is allowed on purpose: the payment really happened, and refusing it
+   would leave the ledger asserting less money left the bank than did. What the
+   overshoot means is that the ceiling was set too low, which is a change to how much
+   is committed -- scripts/change-committed.sql, not a silent clamp here.
+
+   my_share_minor equals amount_minor, as it does for every committed row: the
+   auto-poster writes both from the one figure on the rule.
+
+   `onSplitwise` is a payment someone else made and you owe your share of [0037]: the
+   amount is your share, the bank does not move (affects_balance false), the Splitwise
+   position falls by it, and it still counts against the pot because it carries the same
+   link column. The sheet only offers it where the pot says it is shareable. */
+export async function logPotPayment(potId: string, rupees: number, date: string,
+  onSplitwise = false): Promise<void> {
+  if (!Number.isFinite(rupees) || rupees <= 0) throw new Error("Not a number");
+  const minor = Math.round(rupees * 100);
+  if (!Number.isSafeInteger(minor)) throw new Error("Out of range");
+
+  const { data: p, error: fErr } = await supabase.from("planned_transactions")
+    .select("id,account_id,category_id,is_pot,posted").eq("id", potId).single();
+  if (fErr) throw fErr;
+  if (!p.is_pot) throw new Error("Not a pot.");
+  if (p.posted) throw new Error("This pot is closed.");
+
+  const today = istDate(new Date().toISOString());
+  const { error } = await supabase.from("transactions").insert({
+    // A naive string is parsed in the session timezone, and that is UTC -- the fixed
+    // offset is what keeps an IST date an IST date [4 Sep 2026]. Today is left to the
+    // column's own default, which is a real instant rather than one invented for it.
+    ...(date === today ? {} : { occurred_at: `${date}T12:00:00+05:30` }),
+    posted_at: date,
+    amount_minor: minor, my_share_minor: minor, direction: "debit",
+    account_id: p.account_id, category_id: p.category_id,
+    source: "app", planned_transaction_id: p.id,
+    affects_balance: !onSplitwise,
+  });
+  if (error) throw error;
 }
 
 async function fetchPrimaryGoal(): Promise<{
@@ -517,12 +663,38 @@ async function applyCommittedChange(changeMinor: number, reason: string):
   return { oldBaseline, newBaseline };
 }
 
+/* `affectsBalance` false is a one-off that went on Splitwise rather than through your
+   account -- a flight a friend booked, your share of it owed rather than paid. It is
+   committed either way, because what makes it committed is the link column and what
+   makes it a one-off is the decision, neither of which is about whose card it was
+   [invariant 2]. The bank does not move; the position does, once 0030 stopped
+   excluding planned rows from it. Settling it later is an ordinary settlement row. */
 export async function addCommittedExpense(input: {
   name: string; categoryName: string; amountMinor: number;
-  expectedOn: string; postNow: boolean; occurredAt?: string;
+  expectedOn: string; postNow: boolean; occurredAt?: string; affectsBalance?: boolean;
+  /* Your part of a bill you paid in full. Defaults to the whole amount, which is
+     every case that existed before [18 Sep 2026].
+
+     The two figures do different jobs and this is the one place a one-off can make
+     them differ. `amount_minor` is what left the account and is what the bank falls
+     by; `my_share_minor` is what was actually spent [invariant 5]. So a 3,000 dinner
+     you covered with 1,000 of it yours drops the balance 3,000, raises what you are
+     owed by 2,000, and commits 1,000 -- because 1,000 is what the goal has to pay
+     for. Committing the whole 3,000 would take the other two thousand out of the
+     weekly allowance twice over: once now, and again when it comes back as a
+     settlement credit that no baseline ever hears about. */
+  myShareMinor?: number;
 }): Promise<{ oldBaseline: number; newBaseline: number; withinHorizon: boolean }> {
   if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor <= 0) {
     throw new Error("Not a valid amount");
+  }
+  const shareMinor = input.myShareMinor ?? input.amountMinor;
+  // Above zero: the commitment IS the share, and planned_transactions refuses a
+  // non-positive amount. A one-off none of which is yours commits nothing, so it
+  // belongs on Add Expense or Settle up rather than here.
+  if (!Number.isSafeInteger(shareMinor) || shareMinor <= 0
+      || shareMinor > input.amountMinor) {
+    throw new Error("Your share must be above zero and no more than the amount");
   }
   const [{ data: acct, error: aErr }, { data: cat, error: cErr }] = await Promise.all([
     supabase.from("accounts").select("id").limit(1).single(),
@@ -536,7 +708,8 @@ export async function addCommittedExpense(input: {
   const { data: planned, error: pErr } = await supabase.from("planned_transactions")
     .insert({
       name: input.name, account_id: acct.id, category_id: cat.id,
-      amount_minor: input.amountMinor, direction: "debit",
+      // The commitment is your share, not the bill. See myShareMinor above.
+      amount_minor: shareMinor, direction: "debit",
       expected_on: input.expectedOn, confidence: "certain", posted: input.postNow,
     })
     .select("id").single();
@@ -550,17 +723,21 @@ export async function addCommittedExpense(input: {
     const { error: tErr } = await supabase.from("transactions").insert({
       occurred_at: input.occurredAt ?? new Date().toISOString(),
       posted_at: input.expectedOn,
-      amount_minor: input.amountMinor, my_share_minor: input.amountMinor,
+      amount_minor: input.amountMinor, my_share_minor: shareMinor,
       direction: "debit", account_id: acct.id, category_id: cat.id,
       source: "app", planned_transaction_id: planned.id,
+      affects_balance: input.affectsBalance ?? true,
     });
     if (tErr) throw tErr;
   }
 
   const { oldBaseline, newBaseline } = await applyCommittedChange(
-    withinHorizon ? input.amountMinor : 0,
-    `Added committed expense "${input.name}" (₹${(input.amountMinor / 100).toFixed(2)}) `
-      + `due ${input.expectedOn}`,
+    withinHorizon ? shareMinor : 0,
+    `Added committed expense "${input.name}" (₹${(shareMinor / 100).toFixed(2)}`
+      + (shareMinor !== input.amountMinor
+        ? ` of ₹${(input.amountMinor / 100).toFixed(2)}, the rest someone else's`
+        : "")
+      + `) due ${input.expectedOn}`,
   );
   return { oldBaseline, newBaseline, withinHorizon };
 }
@@ -568,19 +745,17 @@ export async function addCommittedExpense(input: {
 // A JS estimate of how many occurrences fall in [nextDue, horizonEnd], stepping
 // the same way generate_series(next_due, target_date, cadence) does in
 // v_goal_projection. Feeds a baseline NUDGE, not the poster itself -- the poster
-// still runs in Postgres with real interval arithmetic -- so the rare month-end
-// edge case this can misjudge (31st rolling into the next month rather than
-// clamping) costs at most a few rupees spread across the whole horizon.
+// still runs in Postgres with real interval arithmetic. Month steps clamp to the end
+// of the month, as Postgres does; they used to roll a 31st into the next month.
 function countRemainingOccurrences(nextDue: string, cadence: string, horizonEnd: string): number {
   if (nextDue > horizonEnd) return 0;
   let d = nextDue;
   let n = 0;
   while (d <= horizonEnd) {
     n++;
-    const [y, m, day] = d.split("-").map(Number);
-    if (cadence === "monthly") d = new Date(Date.UTC(y, m, day)).toISOString().slice(0, 10);
+    if (cadence === "monthly") d = addMonths(d, 1);
     else if (cadence === "weekly") d = addDays(d, 7);
-    else if (cadence === "yearly") d = new Date(Date.UTC(y + 1, m - 1, day)).toISOString().slice(0, 10);
+    else if (cadence === "yearly") d = addMonths(d, 12);
     else break;
   }
   return n;
@@ -626,54 +801,143 @@ export async function deletePendingCommitment(id: string):
 
   const goal = await fetchPrimaryGoal();
   const within = p.expected_on <= goal.target_date;
+  // What the baseline holds for it, which differs from the amount once a change has
+  // been left alone [0036].
+  const held = within ? await plannedBaselineHeld(id) : 0;
 
   const { error: dErr } = await supabase.from("planned_transactions").delete().eq("id", id);
   if (dErr) throw dErr;
 
   const { oldBaseline, newBaseline } = await applyCommittedChange(
-    within ? -num(p.amount_minor) : 0,
+    within ? -held : 0,
     `Removed planned commitment "${p.name}" before it posted `
-      + `(₹${(num(p.amount_minor) / 100).toFixed(2)})`,
+      + `(₹${(held / 100).toFixed(2)})`,
   );
   return { oldBaseline, newBaseline };
 }
 
-/* Marking one paid now, and rescheduling one.
+/* Redeciding a scheduled one-off's amount, and posting it [0036].
    ──────────────────────────────────────────────────────────────────────────
-   Two gaps left after the first pass: nothing could turn an existing scheduled
-   one-off into a real transaction on demand -- only the poster, at 09:00 IST,
-   or deleting it and starting over through Add -- and nothing could move its
-   date without deleting and re-adding it either.
+   The amount on a planned row is a forecast -- tax moves it, a bill is revised --
+   and "Post now" used to write the forecast as though it were the bill. Posting now
+   goes through change_planned_amount, which does the whole thing in one transaction:
+   the log row, the new amount, the transaction if one is being posted, and the
+   baseline move if one was asked for.
 
-   Neither of these touches the baseline BY ITSELF. The money was already
-   counted as committed the moment the row was created; posting it early just
-   spends money the baseline already set aside, which is exactly what a
-   committed transaction always does [invariant 4]. Rescheduling only moves the
-   baseline in the one case that changes what's actually committed: the date
-   crossing the goal's horizon, in either direction. Getting this wrong the
-   first time -- treating a correction to a wrongly-posted row as a
-   cancellation -- is exactly what prompted this pair of functions to exist. */
+   Two decisions, kept apart. EVERY change is logged. The baseline moves only when
+   asked, and the sheet only defaults to asking for a change worth moving it -- see
+   BASELINE_OFFER_MINOR. A few paise is a few paise a week of allowance, and a
+   goal_changes row for it every month buries the rows that matter. A change left
+   alone is not lost: the money still leaves the bank, and the goal absorbs the
+   difference in what it lands on.
 
-export async function postPendingCommitmentNow(id: string, occurredAt: string):
-  Promise<void> {
-  const { data: p, error: fErr } = await supabase.from("planned_transactions")
-    .select("id,account_id,category_id,amount_minor,posted").eq("id", id).single();
-  if (fErr) throw fErr;
-  if (p.posted) throw new Error("Already posted.");
+   The rupees go to the database as the string the user typed, validated here to at
+   most two decimals, and become paise there as numeric -- the conversion lives in one
+   place and never goes through float multiplication [invariant 1]. */
 
-  const today = istDate(new Date().toISOString());
-  const { error: uErr } = await supabase.from("planned_transactions")
-    .update({ posted: true }).eq("id", id);
-  if (uErr) throw uErr;
+// A change at or above this offers to move the allowance by default (₹100.00).
+export const BASELINE_OFFER_MINOR = 10_000;
 
-  const { error: tErr } = await supabase.from("transactions").insert({
-    occurred_at: occurredAt, posted_at: today,
-    amount_minor: p.amount_minor, my_share_minor: p.amount_minor,
-    direction: "debit", account_id: p.account_id, category_id: p.category_id,
-    source: "app", planned_transaction_id: p.id,
-  });
-  if (tErr) throw tErr;
+export type PlannedSibling = {
+  id: string; name: string; amount_minor: number | string; expected_on: string;
+};
+
+// Later, still-pending rows that are "the same bill" and on the same amount.
+export async function fetchPlannedSiblings(id: string): Promise<PlannedSibling[]> {
+  const { data, error } = await supabase.rpc("planned_siblings", { p_id: id });
+  if (error) throw error;
+  return (data ?? []) as PlannedSibling[];
 }
+
+// Round half away from zero, as Postgres round(numeric) does. Math.round sends an exact
+// negative half toward +infinity, which would leave the preview a paisa from the figure
+// the database then writes.
+function roundHalfAway(x: number): number {
+  return x < 0 ? -Math.round(-x) : Math.round(x);
+}
+
+// Read-only: what the baseline WOULD become if these rows moved from their current
+// amounts to `newMinor`. Only rows inside the horizon count -- money past target_date
+// was never in the baseline -- and the arithmetic is the same
+// `old - round(delta * 7 / remaining_days)` the database applies. With no days left to
+// spread it over there is nothing to move, and the toggle is not offered.
+export async function previewAmountChange(
+  rows: { amount_minor: number | string; expected_on: string }[], newMinor: number,
+): Promise<{ deltaInHorizonMinor: number; oldBaseline: number; newBaseline: number }> {
+  const goal = await fetchPrimaryGoal();
+  let delta = 0;
+  for (const r of rows) {
+    if (r.expected_on <= goal.target_date) delta += newMinor - num(r.amount_minor);
+  }
+  const oldBaseline = goal.baseline_weekly_minor;
+  const remaining = remainingDaysNow(goal);
+  if (delta === 0 || remaining < 1) {
+    return { deltaInHorizonMinor: 0, oldBaseline, newBaseline: oldBaseline };
+  }
+  return {
+    deltaInHorizonMinor: delta, oldBaseline,
+    newBaseline: oldBaseline - roundHalfAway((delta * 7) / remaining),
+  };
+}
+
+// What the weekly baseline is actually holding for a pending row: its amount less every
+// in-horizon change that was logged without moving the baseline. Removing a row, or
+// moving it out of the horizon, frees THIS, not the edited figure [0036].
+async function plannedBaselineHeld(id: string): Promise<number> {
+  const { data, error } = await supabase.rpc("planned_baseline_held", { p_id: id });
+  if (error) throw error;
+  return num(data as number);
+}
+
+export type AmountChange = {
+  oldMinor: number; newMinor: number; rowsChanged: number;
+  deltaInHorizonMinor: number; baselineMoved: boolean;
+  oldBaseline: number; newBaseline: number; transactionId: string | null;
+};
+
+export async function changePlannedAmount(input: {
+  id: string;
+  /** What the user typed: digits, optionally with up to two decimals. */
+  rupees: string;
+  /** An ISO instant WITH an offset. When given, the row is posted at this instant. */
+  postAt?: string;
+  moveBaseline: boolean;
+  following: boolean;
+  /** Posted as someone else's payment: your share, the bank untouched [0037]. */
+  onSplitwise?: boolean;
+}): Promise<AmountChange> {
+  const rupees = input.rupees.trim();
+  if (!/^\d{1,9}(\.\d{1,2})?$/.test(rupees) || Number(rupees) <= 0) {
+    throw new Error("Enter rupees and paise, like 1460.34");
+  }
+  const { data, error } = await supabase.rpc("change_planned_amount", {
+    p_id: input.id, p_rupees: rupees,
+    p_post_at: input.postAt ?? null,
+    p_move_baseline: input.moveBaseline, p_following: input.following,
+    p_on_splitwise: input.onSplitwise ?? false,
+  });
+  if (error) throw new Error(error.message);
+  const r = (Array.isArray(data) ? data[0] : data) as Record<string, unknown>;
+  return {
+    oldMinor: num(r.old_minor as number), newMinor: num(r.new_minor as number),
+    rowsChanged: Number(r.rows_changed),
+    deltaInHorizonMinor: num(r.delta_in_horizon_minor as number),
+    baselineMoved: Boolean(r.baseline_moved),
+    oldBaseline: num(r.old_baseline_minor as number),
+    newBaseline: num(r.new_baseline_minor as number),
+    transactionId: (r.transaction_id as string | null) ?? null,
+  };
+}
+
+/* Rescheduling one.
+   ──────────────────────────────────────────────────────────────────────────
+   Nothing could move a scheduled one-off's date without deleting and re-adding it.
+   Rescheduling does not touch the baseline BY ITSELF: the money was already counted
+   as committed the moment the row was created. It only moves the baseline in the one
+   case that changes what is actually committed -- the date crossing the goal's
+   horizon, in either direction. Getting this wrong the first time -- treating a
+   correction to a wrongly-posted row as a cancellation -- is exactly what prompted
+   this function to exist. Posting is above, with the amount [0036]. */
 
 export async function reschedulePendingCommitment(id: string, newExpectedOn: string):
   Promise<{ oldBaseline: number; newBaseline: number }> {
@@ -693,8 +957,10 @@ export async function reschedulePendingCommitment(id: string, newExpectedOn: str
   // Same amount, same commitment -- the baseline only moves if this crossed
   // the horizon boundary. Moving out of it frees the amount (committed falls);
   // moving into it commits it (committed rises).
+  // Leaving the horizon frees what the baseline holds [0036]; entering it commits the
+  // current amount, because the baseline held nothing for it while it was outside.
   let change = 0;
-  if (wasWithin && !nowWithin) change = -num(p.amount_minor);
+  if (wasWithin && !nowWithin) change = -(await plannedBaselineHeld(id));
   else if (!wasWithin && nowWithin) change = num(p.amount_minor);
 
   const { oldBaseline, newBaseline } = await applyCommittedChange(
@@ -733,6 +999,8 @@ export type IncomeRule = {
   cadence: "monthly" | "weekly" | "yearly";
   next_due: string;
   until: string | null;
+  pay_rule: "last_working_day" | null;
+  expected_time: string | null;
   nextUnreceivedOn: string | null;
   remainingCount: number;
   remainingMinor: number;
@@ -741,7 +1009,7 @@ export type IncomeRule = {
 export async function fetchIncomeRules(): Promise<IncomeRule[]> {
   const goal = await fetchPrimaryGoal();
   const { data: rules, error: rErr } = await supabase.from("recurring_rules")
-    .select("id,name,amount_minor,cadence,next_due,until")
+    .select("id,name,amount_minor,cadence,next_due,until,pay_rule,expected_time")
     .eq("direction", "credit").eq("is_active", true)
     .order("next_due");
   if (rErr) throw rErr;
@@ -761,23 +1029,29 @@ export async function fetchIncomeRules(): Promise<IncomeRule[]> {
         .map((x) => istDate(x.occurred_at).slice(0, 7)),
     );
     const horizonEnd = r.until && r.until < goal.target_date ? r.until : goal.target_date;
-    let occ = r.next_due;
+    // `step` is where the flat cadence has got to; `occ` is the day the money lands,
+    // which differs only on a last_working_day rule [0035]. Stepping goes on the flat
+    // date and the mapping is applied after, as balance_on does, so 31 Aug -> 30 Sep
+    // -> 30 Oct maps to Sep 30, Oct 30 (the 31st is a Saturday) and Nov 30.
+    let step = r.next_due;
     let nextUnreceivedOn: string | null = null;
     let remainingCount = 0;
-    while (occ <= horizonEnd) {
+    for (;;) {
+      const occ = r.pay_rule === "last_working_day" ? lastWorkingDay(step) : step;
+      if (occ > horizonEnd || (r.until && occ > r.until)) break;
       if (!receivedMonths.has(occ.slice(0, 7))) {
         remainingCount++;
         if (nextUnreceivedOn === null) nextUnreceivedOn = occ;
       }
-      const [y, m, day] = occ.split("-").map(Number);
-      if (r.cadence === "monthly") occ = new Date(Date.UTC(y, m, day)).toISOString().slice(0, 10);
-      else if (r.cadence === "weekly") occ = addDays(occ, 7);
-      else if (r.cadence === "yearly") occ = new Date(Date.UTC(y + 1, m - 1, day)).toISOString().slice(0, 10);
+      if (r.cadence === "monthly") step = addMonths(step, 1);
+      else if (r.cadence === "weekly") step = addDays(step, 7);
+      else if (r.cadence === "yearly") step = addMonths(step, 12);
       else break;
     }
     return {
       id: r.id, name: r.name, amount_minor: r.amount_minor, cadence: r.cadence,
       next_due: r.next_due, until: r.until,
+      pay_rule: r.pay_rule, expected_time: r.expected_time,
       nextUnreceivedOn, remainingCount, remainingMinor: remainingCount * num(r.amount_minor),
     };
   });
@@ -803,6 +1077,36 @@ export async function logIncomeReceived(input: {
     recurring_rule_id: input.ruleId,
   });
   if (error) throw error;
+}
+
+/* What the bank holds on a date you name [0031].
+   ──────────────────────────────────────────────────────────────────────────
+   An RPC rather than a view, because the answer takes an argument. Three of the four
+   inputs are tables the client cannot read -- recurring_rules and planned_transactions
+   are deliberately server-side -- so the arithmetic has to happen where they live.
+
+   The guessed part and the known parts come back separately on purpose: the daily
+   average is a mean over completed days and a month with a wedding in it is not that
+   mean, while the committed and income halves are exact. A single figure would hide
+   which is which. */
+export type Forecast = {
+  asked_for: string;
+  days_ahead: number;
+  bank_now_minor: number | string;
+  avg_daily_minor: number | string;
+  discretionary_minor: number | string;
+  committed_minor: number | string;
+  committed_count: number;
+  income_minor: number | string;
+  income_count: number;
+  projected_minor: number | string;
+};
+
+export async function fetchBalanceOn(onDate: string): Promise<Forecast | null> {
+  const { data, error } = await supabase.rpc("balance_on", { as_of: onDate });
+  if (error) throw error;
+  const rows = (data ?? []) as Forecast[];
+  return rows[0] ?? null;
 }
 
 export async function fetchGoal(): Promise<GoalState[]> {

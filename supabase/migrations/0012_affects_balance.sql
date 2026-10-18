@@ -14,7 +14,7 @@
 -- owe them thousands, and the weekly allowance would not move.
 --
 -- Measured on the live ledger the day this was written: the Splitwise position fell
--- 419.24 in a single day with zero transactions logged. That is type 3 leaking.
+-- 838.48 in a single day with zero transactions logged. That is type 3 leaking.
 --
 -- The error runs both ways. Type 2 logged at its full amount OVERSTATES spend; type 3
 -- not logged at all UNDERSTATES it. The original design leaned on those cancelling --

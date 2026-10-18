@@ -20,16 +20,25 @@ const SCREENS = [
   ["today", "/preview.html?tab=today&data=full"],
   ["today-over", "/preview.html?tab=today&data=full&state=over"],
   ["today-empty", "/preview.html?tab=today&state=empty"],
+  // The ledger is the tail of this same route now [21 Sep 2026], so "insights"
+  // alone covers both the summaries and the transaction list beneath them.
   ["insights", "/preview.html?tab=insights&data=late"],
   ["insights-month", "/preview.html?tab=insights&data=late&grain=month"],
   ["insights-sparse", "/preview.html?tab=insights"],
-  ["plan", "/preview.html?tab=plan&data=full"],
-  // The two states the Position card can warn in. Both put a notice and a tappable
-  // row on screen that the default plan fixture does not.
-  ["plan-unchecked", "/preview.html?tab=plan&data=full&state=unchecked"],
-  ["plan-bankgap", "/preview.html?tab=plan&data=full&state=bankgap"],
+  // The Position card lives at the foot of Insights now, so its two warning states
+  // are reached through that tab. Both put a notice and a tappable row on screen
+  // that the default fixture does not.
+  ["insights-unchecked", "/preview.html?tab=insights&data=full&state=unchecked"],
+  ["insights-bankgap", "/preview.html?tab=insights&data=full&state=bankgap"],
+  ["insights-split", "/preview.html?tab=insights&data=late&grain=split"],
   ["add-sheet", "/preview.html?tab=today&data=full&sheet=add"],
   ["settle-sheet", "/preview.html?tab=today&data=full&sheet=settle"],
+  // The row Commitments and Income are both lists of. Neither sheet can render in
+  // this harness -- both read the database on open -- so the row is fixtured instead,
+  // with the longest strings either of them produces [17 Sep 2026].
+  ["list-rows", "/preview.html?tab=today&data=full&sheet=lists"],
+  // The one-off form, including the split field and its share input [18 Sep 2026].
+  ["one-off-sheet", "/preview.html?tab=today&data=full&sheet=oneoff"],
   ["sign-in", "/"],
 ];
 

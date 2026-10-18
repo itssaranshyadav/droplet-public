@@ -28,12 +28,13 @@ function short(minor: number): string {
   return sign + "₹" + Math.round(r);
 }
 
-// Square at the baseline, rounded at the data end. A plain rx rect would round
-// the baseline too, which detaches the bar from the axis it grows from.
-function columnPath(x: number, y: number, w: number, h: number, r = 5): string {
-  const rr = Math.min(r, w / 2, h);
+// A pill: rounded at both ends, because each bar now grows inside a rounded well
+// (see .well) rather than off an axis line, and a square foot would poke out of the
+// well's rounded corners.
+function columnPath(x: number, y: number, w: number, h: number, r = 6): string {
+  const rr = Math.min(r, w / 2, h / 2);
   if (h <= 0.5) return "";
-  return `M${x} ${y + h} L${x} ${y + rr} Q${x} ${y} ${x + rr} ${y} L${x + w - rr} ${y} Q${x + w} ${y} ${x + w} ${y + rr} L${x + w} ${y + h} Z`;
+  return `M${x} ${y + rr} Q${x} ${y} ${x + rr} ${y} L${x + w - rr} ${y} Q${x + w} ${y} ${x + w} ${y + rr} L${x + w} ${y + h - rr} Q${x + w} ${y + h} ${x + w - rr} ${y + h} L${x + rr} ${y + h} Q${x} ${y + h} ${x} ${y + h - rr} Z`;
 }
 
 const W = 340, H = 138;
@@ -155,8 +156,8 @@ export function WeekBars({ rows }: { rows: DriftRow[] }) {
   const minY = trough < 0 ? Math.floor((trough * 1.12) / step) * step : 0;
 
   const band = PW / rows.length;
-  const barW = Math.min(34, band * 0.6);
-  const tickHalf = Math.min(band * 0.36, barW * 0.7);
+  const barW = Math.min(22, band * 0.6);
+  const tickHalf = Math.min(band * 0.36, barW / 2 + 4);
   const y = (v: number) => PAD.t + PH - ((v - minY) / (maxY - minY)) * PH;
   const cx = (i: number) => PAD.l + band * i + band / 2;
 
@@ -186,9 +187,11 @@ export function WeekBars({ rows }: { rows: DriftRow[] }) {
             <g key={w.week_start} onPointerDown={() => setSel(sel === i ? null : i)}>
               <rect x={PAD.l + band * i} y={PAD.t} width={band} height={PH} fill="transparent" />
               {sel === i && (
-                <rect x={PAD.l + band * i + 1} y={PAD.t} width={band - 2} height={PH}
-                      rx="6" fill="currentColor" opacity="0.05" />
+                <rect x={PAD.l + band * i + 1} y={PAD.t - 4} width={band - 2} height={PH + 8}
+                      rx="8" className="sel" />
               )}
+              <rect x={cx(i) - barW / 2} y={PAD.t} width={barW} height={PH}
+                    rx="6" className="well" />
               <path d={columnPath(cx(i) - barW / 2, top, barW, height)} className={cls} />
               {/* This week's prorated baseline. Sized off the bar, not the band --
                   with one week the band is the whole plot and a band-relative
@@ -207,7 +210,25 @@ export function WeekBars({ rows }: { rows: DriftRow[] }) {
         <span><i className="under" />under baseline</span>
         <span><i className="over" />over</span>
         <span><i className="quiet" />this week, still running</span>
+        <span><i className="dash" />baseline</span>
       </div>
+
+      {/* The bars are an image to a screen reader, and their figures are otherwise reachable
+          only by tapping one. The same numbers the readout shows, for every week at once. */}
+      <ul className="sr-only">
+        {rows.map((w) => {
+          const delta = num(w.week_delta_minor);
+          return (
+            <li key={w.week_start}>
+              Week of {dm(w.week_start)}: spent {inrExact(num(w.spend_minor))}, baseline{" "}
+              {inrExact(num(w.prorated_baseline_minor))}
+              {w.is_elapsed
+                ? (delta !== 0 ? `, ${inrExact(Math.abs(delta))} ${delta > 0 ? "over" : "under"}` : "")
+                : ", still running"}
+            </li>
+          );
+        })}
+      </ul>
 
       <div className="readout" aria-live="polite">
         {h ? (
@@ -260,7 +281,7 @@ export function WeekStrip({ points }: { points: DayPoint[] }) {
 
   return (
     <>
-      <div className="weekstrip">
+      <div className="weekstrip" role="group" aria-label="Spend by day this week">
         {points.map((p) => {
           const over = p.isPast && p.spend > p.allowance;
           const barPct = Math.max(0, Math.min(100, (p.spend / scale) * 100));
@@ -270,9 +291,12 @@ export function WeekStrip({ points }: { points: DayPoint[] }) {
           // sets the scale, i.e. usually today.
           const markPct = Math.max(0, Math.min(97, (p.allowance / scale) * 100));
           return (
-            <div key={p.date}
-                 className={"wday" + (p.isToday ? " now" : "")}
-                 onPointerDown={() => setSel(sel === p.date ? null : p.date)}>
+            <button type="button" key={p.date}
+                    className={"wday" + (p.isToday ? " now" : "") + (sel === p.date ? " sel" : "")}
+                    aria-pressed={sel === p.date}
+                    aria-current={p.isToday ? "date" : undefined}
+                    aria-label={`${weekday(p.date)} ${dm(p.date)}`}
+                    onClick={() => setSel(sel === p.date ? null : p.date)}>
               <span className="wwell">
                 {p.isPast && p.allowance > 0 &&
                   <i className="wmark" style={{ bottom: markPct + "%" }} />}
@@ -280,7 +304,7 @@ export function WeekStrip({ points }: { points: DayPoint[] }) {
                   <i className={"wbar" + (over ? " over" : "")} style={{ height: barPct + "%" }} />}
               </span>
               <span className="wlabel">{weekday(p.date).slice(0, 1)}</span>
-            </div>
+            </button>
           );
         })}
       </div>

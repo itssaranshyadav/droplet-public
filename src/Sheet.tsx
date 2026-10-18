@@ -113,7 +113,8 @@ export default function Sheet({ title, subtitle, onClose, children, labelledBy }
 
   return createPortal(
     <>
-      <button type="button" className="scrim" aria-label="Close" onClick={onClose} />
+      <button type="button" className="scrim" aria-label="Close" tabIndex={-1}
+              aria-hidden="true" onClick={onClose} />
       <div
         ref={sheet}
         className="sheet"
@@ -131,12 +132,14 @@ export default function Sheet({ title, subtitle, onClose, children, labelledBy }
       >
         <div className="inner">
           <div className="grab" aria-hidden="true" />
-          {title && (
-            <>
-              <h2 className="sheettitle">{title}</h2>
-              {subtitle && <p className="sheetsub">{subtitle}</p>}
-            </>
-          )}
+          {/* A visible way out, as the reference draws it. Dragging down, the scrim
+              and Escape all still close the sheet; this is the one a screen reader
+              or a keyboard can find. */}
+          <div className="sheethead">
+            {title ? <h2 className="sheettitle">{title}</h2> : <span />}
+            <button type="button" className="sheetclose" onClick={onClose}>Done</button>
+          </div>
+          {title && subtitle && <p className="sheetsub">{subtitle}</p>}
           {children}
         </div>
       </div>

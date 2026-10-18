@@ -273,7 +273,7 @@ create view v_discretionary_weekly with (security_invoker = true) as
    and t.planned_transaction_id is null
    and (t.direction = 'debit' or (
         -- [FIX-9] A refund nets against drift only if its parent was discretionary.
-        -- Unfixed, a cancelled flight injects 10,000.00 of phantom underspend.
+        -- Unfixed, a cancelled flight injects 20,000.00 of phantom underspend.
         t.refund_of is not null and exists (
           select 1 from transactions p
           where p.id = t.refund_of
@@ -290,7 +290,7 @@ create view v_goal_drift with (security_invoker = true) as
            g.baseline_weekly_minor,
            -- [FIX-10] A week counts toward drift only once it has fully elapsed in IST.
            -- Unfiltered, the seventeen future weeks each contribute a full negative
-           -- baseline: an empty ledger reports -64,022.72 of cumulative drift.
+           -- baseline: an empty ledger reports -1,28,045.44 of cumulative drift.
            (w.week_start + 6) < (now() at time zone 'Asia/Kolkata')::date as is_elapsed
     from v_discretionary_weekly w cross join g
   )

@@ -20,7 +20,7 @@
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
-const ACCOUNT_NAME = "SBI Expense";
+const ACCOUNT_NAME = Deno.env.get("ACCOUNT_NAME") ?? "Demo bank";
 
 /* CORS. Needed the moment the PWA became a caller.
    ──────────────────────────────────────────────────────────────────────────
@@ -37,10 +37,10 @@ const ACCOUNT_NAME = "SBI Expense";
    able to talk to this endpoint at all, and echoing a known origin costs one
    comparison. Unknown origins get no CORS header and the browser refuses,
    while non-browser callers are unaffected because they send no Origin. */
-const ALLOWED_ORIGINS = new Set([
-  "https://droplet-9fu.pages.dev",
-  "http://localhost:5173",
-]);
+const ALLOWED_ORIGINS = new Set(
+  (Deno.env.get("ALLOWED_ORIGINS") ?? "http://localhost:5173,http://127.0.0.1:5173")
+    .split(",").map((origin) => origin.trim()).filter(Boolean),
+);
 
 function corsHeaders(origin: string | null): Record<string, string> {
   if (!origin || !ALLOWED_ORIGINS.has(origin)) return {};
@@ -273,7 +273,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     requestId = trimmed;
   }
 
-  // False means the money did not move `SBI Expense`. Legal on both directions
+  // False means the money did not move the selected bank account. Legal on both directions
   // [0014]: a debit someone else paid, where the spend is still yours; and a credit
   // handed back to you in cash, where what you are owed falls but no tracked account
   // changed. 0012 rejected the second and was wrong to -- the money arrives, it just

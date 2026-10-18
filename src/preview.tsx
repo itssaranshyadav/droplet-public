@@ -1,5 +1,6 @@
 // Dev-only harness. Renders the authenticated screens against fixed data so the
-// UI can be screenshotted and audited without a session or a password.
+// UI can be screenshotted and audited without a session or a password. All dates,
+// labels and financial amounts below are fictional, independent sample data.
 //
 // Not shipped: Vite's build input is index.html only, so preview.html never
 // reaches dist/. Verify with `grep -r preview dist/` after a build.
@@ -7,11 +8,11 @@
 //   /preview.html?tab=today|insights|plan
 //                &data=sparse|full|late
 //                &state=final|over|empty|truncated|swgap|bankgap|unchecked
-//                &grain=week|month     (Insights sub-tab)
-//                &sheet=add|settle
+//                &grain=week|month|split     (Insights sub-tab)
+//                &sheet=add|settle|lists
 //
 //   sparse  day 3 of the horizon -- no closed weeks, so no pace, no path, and
-//           avg_daily_spend is still null. Today's real shape.
+//           avg_daily_spend is derived only from the completed sample days.
 //   full    week 5. Closed weeks exist, one of them over, and a refund nets.
 //   late    week 12, generated deterministically. The only fixture with enough
 //           history for the month comparison and the movers module, and the
@@ -23,25 +24,31 @@
 // produce -- which is the failure mode a hand-written fixture invites, and the
 // reason the previous version needed four paragraphs of arithmetic in comments.
 
-import { StrictMode, useState } from "react";
+import { StrictMode, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { addDays, daysInclusive, istDate, mondayOf, monthName, weekday } from "./money";
 import type {
   DriftRow, GoalProjection, GoalState, MonthRow, NetWorth, Reconciliation,
   SplitwisePosition, Txn,
 } from "./api";
-import { Card, SectionHead, TabIcon, type TabId } from "./Bits";
+import { Card, ListRow, SectionHead, TabIcon, type TabId } from "./Bits";
 import TodayTab from "./TodayTab";
 import InsightsTab from "./InsightsTab";
-import PlanTab from "./PlanTab";
+import SpendingTab from "./SpendingTab";
 import TxnSheet from "./TxnSheet";
 import AddSheet, { SettleSheet } from "./AddSheet";
+import { AddCommitmentSheet } from "./CommitmentsSheet";
+import Sheet from "./Sheet";
+import { useHideOnScroll } from "./useHideOnScroll";
 import "./styles.css";
 
 const START = "2026-08-25";
 const TARGET = "2026-12-19";
-const BASELINE = 442871;          // paise per week, post goal-change
-const TARGET_MINOR = 14000000;
+const BASELINE = 350000;          // fictional allowance: ₹3,500 per week
+const TARGET_MINOR = 10000000;    // fictional savings target: ₹1,00,000
+const RENT_RUPEES = 12000;
+const EVENT_RUPEES = 3500;
+const SUBSCRIPTION_RUPEES = 500;
 
 const p = new URLSearchParams(location.search);
 const data = p.get("data") ?? "sparse";
@@ -80,66 +87,66 @@ function tx(dateTime: string, rupees: number, cat: string, extra: Partial<Txn> =
 }
 
 const SPARSE: Txn[] = [
-  tx("2026-08-27T21:18:00+05:30", 143.00, "Food"),
-  tx("2026-08-27T20:48:00+05:30", 75.00, "Commute"),
-  tx("2026-08-27T12:31:00+05:30", 60.00, "Commute"),
-  tx("2026-08-26T12:00:00+05:30", 160.00, "Travel", { source: "manual", note: "backfill" }),
-  tx("2026-08-26T12:00:00+05:30", 417.90, "Food", { source: "manual", note: "backfill" }),
-  tx("2026-08-26T12:00:00+05:30", 252.00, "Groceries", { source: "manual", note: "backfill" }),
-  tx("2026-08-26T12:00:00+05:30", 150.00, "Travel", { source: "manual", note: "backfill" }),
-  tx("2026-08-25T12:00:00+05:30", 60.00, "Commute", { source: "manual", note: "backfill" }),
-  tx("2026-08-25T12:00:00+05:30", 30.00, "Food", { source: "manual", note: "backfill" }),
-  tx("2026-08-25T12:00:00+05:30", 100.00, "Commute", { source: "manual", note: "backfill" }),
+  tx("2026-08-27T21:15:00+05:30", 150, "Food"),
+  tx("2026-08-27T20:45:00+05:30", 80, "Commute"),
+  tx("2026-08-27T12:30:00+05:30", 50, "Commute"),
+  tx("2026-08-26T12:00:00+05:30", 200, "Travel", { source: "manual", note: "Sample backfill" }),
+  tx("2026-08-26T12:00:00+05:30", 350, "Food", { source: "manual", note: "Sample backfill" }),
+  tx("2026-08-26T12:00:00+05:30", 300, "Groceries", { source: "manual", note: "Sample backfill" }),
+  tx("2026-08-26T12:00:00+05:30", 100, "Travel", { source: "manual", note: "Sample backfill" }),
+  tx("2026-08-25T12:00:00+05:30", 75, "Commute", { source: "manual", note: "Sample backfill" }),
+  tx("2026-08-25T12:00:00+05:30", 40, "Food", { source: "manual", note: "Sample backfill" }),
+  tx("2026-08-25T12:00:00+05:30", 120, "Commute", { source: "manual", note: "Sample backfill" }),
 ];
 
 // Week 5. Four closed weeks, the fourth over its baseline; a refund of a
 // discretionary parent that must net; a settlement credit that must not; and
 // three committed rows that must stay out of the allowance entirely.
 const FULL: Txn[] = [
-  tx("2026-09-24T07:40:00+05:30", 417.90, "Food", { note: "Dosa" }),
-  tx("2026-09-23T13:30:00+05:30", 240.00, "Food",
+  tx("2026-09-24T07:40:00+05:30", 175, "Food", { note: "Breakfast" }),
+  tx("2026-09-23T13:30:00+05:30", 300, "Food",
      { note: "Lunch", my_share_minor: 20000 }),
-  tx("2026-09-23T11:20:00+05:30", 984.50, "Groceries"),
-  tx("2026-09-23T09:15:00+05:30", 60.00, "Commute"),
-  tx("2026-09-21T20:40:00+05:30", 350.00, "Food", { note: "Dinner out" }),
-  tx("2026-09-21T18:05:00+05:30", 200.00, "Travel", { note: "Airport cab" }),
-  tx("2026-09-21T12:10:00+05:30", 60.00, "Groceries",
-     { direction: "credit", refund_of: "t4", source: "manual", note: "Refund · milk" }),
-  tx("2026-09-21T08:00:00+05:30", 60.00, "Commute"),
+  tx("2026-09-23T11:20:00+05:30", 900, "Groceries"),
+  tx("2026-09-23T09:15:00+05:30", 90, "Commute"),
+  tx("2026-09-21T20:40:00+05:30", 450, "Food", { note: "Dinner out" }),
+  tx("2026-09-21T18:05:00+05:30", 250, "Travel", { note: "Station cab" }),
+  tx("2026-09-21T12:10:00+05:30", 100, "Groceries",
+     { direction: "credit", refund_of: "sample-groceries", source: "manual", note: "Grocery refund" }),
+  tx("2026-09-21T08:00:00+05:30", 70, "Commute"),
+  // Settling an earlier shared bill. Bank moves, allowance must NOT.
+  tx("2026-09-20T11:00:00+05:30", 600, "Misc",
+     { source: "app", my_share_minor: 0, note: "Paid a friend back" }),
   // Someone else paid. Amount IS the share; nothing left the account [0012]. Must
   // reduce the allowance and leave the balance alone.
-  tx("2026-09-20T20:15:00+05:30", 620.00, "Food",
-     { source: "app", note: "Dinner, Rohan paid", affects_balance: false }),
-  // Settling that up. Bank moves, allowance must NOT -- it was charged when eaten.
-  tx("2026-09-19T11:00:00+05:30", 620.00, "Misc",
-     { source: "app", my_share_minor: 0, note: "Paid Rohan back" }),
+  tx("2026-09-19T20:15:00+05:30", 600, "Food",
+     { source: "app", note: "Dinner, a friend paid", affects_balance: false }),
   // A settlement credit: no refund_of, so it must NOT reduce any total.
-  tx("2026-09-18T18:20:00+05:30", 800.00, "Misc",
+  tx("2026-09-18T18:20:00+05:30", 750, "Misc",
      { direction: "credit", source: "manual", note: "Splitwise settle", settles_split: true }),
-  tx("2026-09-17T19:30:00+05:30", 1491.40, "Shopping", { note: "Headphones" }),
-  tx("2026-09-16T13:05:00+05:30", 620.00, "Food"),
-  tx("2026-09-15T09:15:00+05:30", 120.00, "Commute"),
-  tx("2026-09-14T20:10:00+05:30", 3319.60, "Travel", { note: "Weekend trip" }),
-  tx("2026-09-11T13:00:00+05:30", 880.00, "Food"),
-  tx("2026-09-10T11:00:00+05:30", 499.00, "Subscriptions",
+  tx("2026-09-17T19:30:00+05:30", 1500, "Shopping", { note: "Headphones" }),
+  tx("2026-09-16T13:05:00+05:30", 650, "Food"),
+  tx("2026-09-15T09:15:00+05:30", 150, "Commute"),
+  tx("2026-09-14T20:10:00+05:30", 2500, "Travel", { note: "Sample weekend trip" }),
+  tx("2026-09-11T13:00:00+05:30", 900, "Food"),
+  tx("2026-09-10T11:00:00+05:30", SUBSCRIPTION_RUPEES, "Subscriptions",
      { source: "autopost", recurring_rule_id: "r-subs" }),
-  tx("2026-09-09T18:40:00+05:30", 1204.00, "Groceries"),
-  tx("2026-09-08T09:20:00+05:30", 400.00, "Commute"),
-  tx("2026-09-07T13:30:00+05:30", 500.00, "Health", { note: "Pharmacy" }),
-  tx("2026-09-05T21:00:00+05:30", 8500.00, "Dinner",
+  tx("2026-09-09T18:40:00+05:30", 1100, "Groceries", { id: "sample-groceries" }),
+  tx("2026-09-08T09:20:00+05:30", 400, "Commute"),
+  tx("2026-09-07T13:30:00+05:30", 450, "Health", { note: "Pharmacy" }),
+  tx("2026-09-05T21:00:00+05:30", EVENT_RUPEES, "Dinner",
      { source: "autopost", planned_transaction_id: "p-dinner" }),
-  tx("2026-09-04T12:00:00+05:30", 1620.00, "Food"),
-  tx("2026-09-03T09:00:00+05:30", 900.00, "Misc"),
-  tx("2026-09-02T19:00:00+05:30", 1000.00, "Food"),
-  tx("2026-09-01T00:05:00+05:30", 16000.00, "Rent",
+  tx("2026-09-04T12:00:00+05:30", 1200, "Food"),
+  tx("2026-09-03T09:00:00+05:30", 500, "Misc"),
+  tx("2026-09-02T19:00:00+05:30", 650, "Food"),
+  tx("2026-09-01T00:05:00+05:30", RENT_RUPEES, "Rent",
      { source: "autopost", recurring_rule_id: "r-rent" }),
-  tx("2026-09-01T12:00:00+05:30", 700.00, "Commute"),
-  tx("2026-08-31T18:00:00+05:30", 520.00, "Food"),
-  tx("2026-08-29T14:00:00+05:30", 980.00, "Groceries"),
-  tx("2026-08-28T10:00:00+05:30", 1214.50, "Travel"),
-  tx("2026-08-27T21:18:00+05:30", 143.00, "Food"),
-  tx("2026-08-26T12:00:00+05:30", 417.90, "Food"),
-  tx("2026-08-25T12:00:00+05:30", 460.00, "Commute"),
+  tx("2026-09-01T12:00:00+05:30", 350, "Commute"),
+  tx("2026-08-31T18:00:00+05:30", 300, "Food"),
+  tx("2026-08-29T14:00:00+05:30", 800, "Groceries"),
+  tx("2026-08-28T10:00:00+05:30", 1000, "Travel"),
+  tx("2026-08-27T21:15:00+05:30", 150, "Food"),
+  tx("2026-08-26T12:00:00+05:30", 400, "Food"),
+  tx("2026-08-25T12:00:00+05:30", 350, "Commute"),
 ];
 
 // Deterministic generator. Math.random would make every screenshot a different
@@ -150,11 +157,11 @@ function lcg(seed: number) {
 }
 
 function generate(from: string, to: string): Txn[] {
-  const rand = lcg(20260825);
+  const rand = lcg(12345);
   const menu: [string, number, number][] = [
-    ["Food", 120, 900], ["Commute", 40, 180], ["Groceries", 300, 1400],
-    ["Travel", 150, 2200], ["Shopping", 400, 2600], ["Misc", 80, 700],
-    ["Health", 200, 900],
+    ["Food", 100, 700], ["Commute", 50, 200], ["Groceries", 400, 1200],
+    ["Travel", 200, 1800], ["Shopping", 500, 2200], ["Misc", 100, 600],
+    ["Health", 200, 800],
   ];
   const out: Txn[] = [];
   for (let d = from; d <= to; d = addDays(d, 1)) {
@@ -163,20 +170,20 @@ function generate(from: string, to: string): Txn[] {
       const [cat, lo, hi] = menu[Math.floor(rand() * menu.length)];
       const hour = 8 + Math.floor(rand() * 13);
       out.push(tx(`${d}T${String(hour).padStart(2, "0")}:${rand() < 0.5 ? "15" : "40"}:00+05:30`,
-                  Math.round((lo + rand() * (hi - lo)) * 100) / 100, cat));
+                  Math.round((lo + rand() * (hi - lo)) / 10) * 10, cat));
     }
     // Committed rows on their due dates, so they land in the ledger the way the
     // auto-poster puts them there.
     if (d.endsWith("-01")) {
-      out.push(tx(`${d}T00:05:00+05:30`, 16000, "Rent",
+      out.push(tx(`${d}T00:05:00+05:30`, RENT_RUPEES, "Rent",
                   { source: "autopost", recurring_rule_id: "r-rent" }));
     }
     if (d.endsWith("-05")) {
-      out.push(tx(`${d}T21:00:00+05:30`, 8500, "Dinner",
+      out.push(tx(`${d}T21:00:00+05:30`, EVENT_RUPEES, "Dinner",
                   { source: "autopost", planned_transaction_id: "p-dinner" }));
     }
     if (d.endsWith("-10")) {
-      out.push(tx(`${d}T11:00:00+05:30`, 499, "Subscriptions",
+      out.push(tx(`${d}T11:00:00+05:30`, SUBSCRIPTION_RUPEES, "Subscriptions",
                   { source: "autopost", recurring_rule_id: "r-subs" }));
     }
   }
@@ -195,7 +202,7 @@ const BASE_LEDGER: Txn[] =
 // the week bar reading from the override, so the two disagreed on the same
 // screen -- which is precisely the class of bug this harness exists to catch.
 const LEDGER: Txn[] = state === "over"
-  ? [tx(`${TODAY}T19:30:00+05:30`, 4200, "Shopping", { note: "Jacket" }), ...BASE_LEDGER]
+  ? [tx(`${TODAY}T19:30:00+05:30`, 5000, "Shopping", { note: "Sample purchase" }), ...BASE_LEDGER]
   : BASE_LEDGER;
 
 /* ── builders ───────────────────────────────────────────────────────────────
@@ -265,7 +272,7 @@ function buildGoal(txns: Txn[], drift: DriftRow[], today: string): GoalState {
     return d >= effFrom && d <= effTo ? a + signed(t) : a;
   }, 0);
   return {
-    name: "Internship savings",
+    name: "Sample savings goal",
     target_minor: TARGET_MINOR,
     target_date: TARGET,
     start_date: START,
@@ -286,15 +293,17 @@ function buildGoal(txns: Txn[], drift: DriftRow[], today: string): GoalState {
 
 // Cash and the "still to come" figures are derived from the ledger too, so the
 // landing figure reconciles with the transactions on the Spending tab instead
-// of being a number typed in beside them. The horizon totals are the PRD's:
-// 4 stipends of 74,250.00 and 90,576.00 of committed outflow across 38 rows.
-const OPENING_CASH = 2139576;
-const STIPEND = 7425000;
+// of being a number typed in beside them. This fictional profile has four monthly
+// incomes of ₹50,000 and three commitments per month, totalling ₹64,000. With
+// ₹20,000 opening cash and ₹2,500 owed, its ₹58,500 allowance pool leaves ₹1,00,000.
+const OPENING_CASH = 2000000;
+const STIPEND = 5000000;
 const STIPEND_DATES = ["2026-09-01", "2026-10-01", "2026-11-01", "2026-12-01"];
-const COMMITTED_TOTAL = 9057600;
-const COMMITTED_COUNT = 38;
+const COMMITTED_TOTAL = (RENT_RUPEES + EVENT_RUPEES + SUBSCRIPTION_RUPEES) * 100 * STIPEND_DATES.length;
+const COMMITTED_COUNT = 3 * STIPEND_DATES.length;
+const SPLITWISE_MINOR = 250000;
 
-function buildProjection(txns: Txn[], g: GoalState): GoalProjection {
+function buildProjection(txns: Txn[], g: GoalState, splitwise: number): GoalProjection {
   const horizon = daysInclusive(START, TARGET);
   const elapsedDays = Math.min(daysInclusive(START, g.today), horizon);
   const completed = Math.max(elapsedDays - 1, 0);
@@ -325,7 +334,6 @@ function buildProjection(txns: Txn[], g: GoalState): GoalProjection {
     return a + (t.direction === "credit" ? Number(t.amount_minor) : -Number(t.amount_minor));
   }, 0);
   const cash = OPENING_CASH + landed * STIPEND + moved;
-  const splitwise = 331733;
   const income = (STIPEND_DATES.length - landed) * STIPEND;
   const committed = Math.max(0, COMMITTED_TOTAL - postedMinor);
   const committedCount = Math.max(0, COMMITTED_COUNT - postedCount);
@@ -381,13 +389,52 @@ const baseDrift = buildDrift(LEDGER, today);
 const goal = buildGoal(LEDGER, baseDrift, today);
 
 const drift = baseDrift;
-const proj = buildProjection(LEDGER, goal);
 const months = buildMonths(LEDGER);
+/* Mirrors v_splitwise_position [0032]. Two ways of differing and they are not the
+   same thing: `unexplained` is what a READING disagreed by and is what the card now
+   reports, while `since` is what has been logged after it and is expected. `state=swgap`
+   sets the first, because the second no longer puts a notice on the screen. */
+const swConfirmedOn = addDays(today, -2);
+const swMoves = LEDGER.filter((t) => {
+  if (t.is_transfer || t.recurring_rule_id) return false;
+  return istDate(t.occurred_at) > swConfirmedOn;
+}).map((t) => {
+  if (!t.affects_balance) return -Number(t.amount_minor);
+  // A credit moves the position only when it settles something [0015]; money in
+  // for any other reason leaves it alone.
+  if (t.direction === "credit") return t.settles_split ? -Number(t.amount_minor) : 0;
+  return Number(t.amount_minor) - Number(t.my_share_minor);
+});
+const swSince = swMoves.reduce((a, v) => a + v, 0);
+const swConfirmed = SPLITWISE_MINOR;
+// A reading that came in short of what Droplet derived at that instant. It is
+// carried forward by the snapshot [0025] and does not grow as rows are logged.
+const swUnexplained = state === "swgap" ? 25000 : 0;
+const swExpected = swConfirmed + swUnexplained + swSince;
+const sw: SplitwisePosition = {
+  confirmed_on: swConfirmedOn,
+  confirmed_minor: swConfirmed,
+  since_minor: swSince,
+  expected_minor: swExpected,
+  moves_since: swMoves.filter((v) => v !== 0).length,
+  unexplained_minor: swUnexplained,
+  // Derived from the same figures rather than typed beside them, so the fixture
+  // cannot show a difference its own numbers do not produce [0025].
+  gap_minor: swUnexplained + swSince,
+};
+
+// Projection and net worth must use the same derived shared position, including
+// the synthetic gap states, rather than one reading and one current balance.
+const proj = buildProjection(LEDGER, goal, swExpected);
+
 const nw: NetWorth = {
-  net_worth_minor: Number(proj.cash_minor) + Number(proj.splitwise_minor),
+  // The DERIVED position, not the reading [0032] -- the same swap v_net_worth made,
+  // so the card's rows still add up to the figure above them. assets_as_of stays the
+  // reading's date, because that is what it has always meant.
+  net_worth_minor: Number(proj.cash_minor) + swExpected,
   cash_minor: Number(proj.cash_minor),
-  assets_minor: Number(proj.splitwise_minor),
-  assets_as_of: addDays(today, -3),
+  assets_minor: swExpected,
+  assets_as_of: swConfirmedOn,
 };
 
 /* Mirrors v_reconciliation. The derived side is computed at a date rather than
@@ -396,10 +443,9 @@ const nw: NetWorth = {
    the difference between two derivations rather than a third number that could
    contradict both.
 
-   state=bankgap puts 419.24 of unlogged spending behind the last reading, which
+   state=bankgap puts a fictional ₹250 of unlogged spending behind the last reading, which
    is the shape the check exists to surface. state=unchecked drops the row's
-   confirmed side entirely -- the state the live database has been in since 0001,
-   and the one the screen had no way to show before now.                       */
+   confirmed side entirely to exercise the never-checked account state.       */
 function derivedAt(on: string): number {
   const landed = STIPEND_DATES.filter((d) => d <= on).length;
   const moved = LEDGER.reduce((a, t) => {
@@ -413,10 +459,10 @@ function derivedAt(on: string): number {
 
 const recCheckedOn = addDays(today, -5);
 const recDerived = derivedAt(recCheckedOn);
-const recLeak = state === "bankgap" ? -41924 : 0;
+const recLeak = state === "bankgap" ? -25000 : 0;
 const rec: Reconciliation | null = state === "unchecked" ? {
   account_id: "a1",
-  account_name: "SBI Expense",
+  account_name: "Sample account",
   derived_minor: Number(proj.cash_minor),
   checked_at: null,
   checked_actual_minor: null,
@@ -426,7 +472,7 @@ const rec: Reconciliation | null = state === "unchecked" ? {
   moved_since_minor: null,
 } : {
   account_id: "a1",
-  account_name: "SBI Expense",
+  account_name: "Sample account",
   derived_minor: Number(proj.cash_minor),
   checked_at: recCheckedOn + "T20:00:00+05:30",
   checked_actual_minor: recDerived + recLeak,
@@ -436,48 +482,31 @@ const rec: Reconciliation | null = state === "unchecked" ? {
   moved_since_minor: Number(proj.cash_minor) - recDerived,
 };
 
-// Mirrors v_splitwise_position. `state=swgap` leaves the confirmed reading behind on
-// purpose so the unaccounted-movement notice renders; without it the two agree and
-// there is nothing to see.
-const swConfirmedOn = addDays(today, -2);
-const swMoves = LEDGER.filter((t) => {
-  if (t.is_transfer || t.recurring_rule_id || t.planned_transaction_id) return false;
-  return istDate(t.occurred_at) > swConfirmedOn;
-}).map((t) => {
-  if (!t.affects_balance) return -Number(t.amount_minor);
-  // A credit moves the position only when it settles something [0015]; money in
-  // for any other reason leaves it alone.
-  if (t.direction === "credit") return t.settles_split ? -Number(t.amount_minor) : 0;
-  return Number(t.amount_minor) - Number(t.my_share_minor);
-});
-const swSince = swMoves.reduce((a, v) => a + v, 0);
-const swConfirmed = 331733 - (state === "swgap" ? 41924 : 0);
-const sw: SplitwisePosition = {
-  confirmed_on: swConfirmedOn,
-  confirmed_minor: swConfirmed,
-  since_minor: swSince,
-  expected_minor: swConfirmed + swSince,
-  moves_since: swMoves.filter((v) => v !== 0).length,
-};
 
 const TABS: [TabId, string][] = [
-  ["today", "Today"], ["insights", "Insights"], ["plan", "Plan"],
+  ["today", "Today"], ["insights", "Insights"],
 ];
 
 function Preview() {
+  const scroller = useRef<HTMLDivElement>(null);
+  const barAway = useHideOnScroll(scroller);
   const q = p.get("tab") as TabId | null;
   const [tab, setTab] = useState<TabId>(
     q && TABS.some(([id]) => id === q) ? q : "today",
   );
   const [category, setCategory] = useState<string | null>(null);
   const [detail, setDetail] = useState<Txn | null>(null);
-  const [adding, setAdding] = useState<null | "expense" | "settle">(
-    p.get("sheet") === "add" ? "expense" : p.get("sheet") === "settle" ? "settle" : null,
+  const [adding, setAdding] = useState<null | "expense" | "settle" | "lists" | "oneoff">(
+    p.get("sheet") === "add" ? "expense"
+      : p.get("sheet") === "settle" ? "settle"
+      : p.get("sheet") === "lists" ? "lists"
+      : p.get("sheet") === "oneoff" ? "oneoff"
+      : null,
   );
 
   return (
     <div className="app">
-      <div className="scroller">
+      <div className="scroller" ref={scroller}>
         <main className="page">
           <div className="header">
             <div>
@@ -488,7 +517,7 @@ function Preview() {
               </h1>
             </div>
             <button type="button" className="avatar" aria-label="Account and settings">
-              <span aria-hidden="true">SY</span>
+              <span aria-hidden="true">DU</span>
             </button>
           </div>
 
@@ -502,17 +531,28 @@ function Preview() {
           {tab === "today" && (
             <TodayTab g={goal} drift={drift} txns={LEDGER}
                       onAdd={() => setAdding("expense")}
-                      onCredits={() => setAdding("settle")} />
+                      onCredits={() => setAdding("settle")}
+                      onOneOff={() => {}}
+                      /* No-ops: both sheets read the database on open, and this
+                         harness has none -- they would sit on "Loading…" forever and
+                         put that in front of every a11y run. The buttons still render,
+                         which is what this file is for. */
+                      onCommitments={() => {}}
+                      onIncome={() => {}} />
           )}
           {tab === "insights" && (
-            <InsightsTab g={goal} drift={drift} txns={LEDGER} proj={proj} months={months}
-                         initialGrain={p.get("grain") === "month" ? "month" : "week"}
-                         onCategory={(c) => { setCategory(c); setTab("plan"); }} />
-          )}
-          {tab === "plan" && (
-            <PlanTab g={goal} nw={nw} proj={proj} sw={sw} rec={rec} txns={LEDGER}
-                     category={category} onCategory={setCategory}
-                     onOpenTxn={setDetail} onSaved={() => {}} />
+            <>
+              <InsightsTab g={goal} drift={drift} txns={LEDGER} proj={proj} months={months}
+                           initialGrain={
+                             p.get("grain") === "month" ? "month"
+                               : p.get("grain") === "split" ? "split" : "week"
+                           }
+                           nw={nw} sw={sw} rec={rec} onSaved={() => {}}
+                           onCategory={setCategory} />
+              <SectionHead title="Transactions" />
+              <SpendingTab g={goal} txns={LEDGER} category={category}
+                           onCategory={setCategory} onOpenTxn={setDetail} />
+            </>
           )}
         </main>
       </div>
@@ -525,8 +565,20 @@ function Preview() {
       {adding === "settle" && (
         <SettleSheet onClose={() => setAdding(null)} onSaved={() => {}} />
       )}
+      {adding === "lists" && <ListRowsFixture onClose={() => setAdding(null)} />}
 
-      <nav className="tabbar" aria-label="Sections">
+      {/* The one-off form, which DOES render without a database [18 Sep 2026]: its
+          only read is the baseline preview, and that is best-effort and caught, so a
+          failure leaves the row blank rather than the sheet empty. Routed here
+          because the split field added on 18 Sep could not otherwise be looked at,
+          and this file already carries the lesson that a component nobody can see
+          gets fixed by report rather than by glance. */}
+      {adding === "oneoff" && (
+        <AddCommitmentSheet onClose={() => setAdding(null)} onSaved={() => {}} />
+      )}
+
+      <nav className={"tabbar" + (barAway ? " away" : "")} aria-label="Sections"
+           style={{ "--tab-count": TABS.length } as React.CSSProperties}>
         {TABS.map(([id, label]) => (
           <button key={id} type="button"
                   className={"tabitem" + (tab === id ? " on" : "")}
@@ -542,3 +594,52 @@ function Preview() {
 }
 
 createRoot(document.getElementById("root")!).render(<StrictMode><Preview /></StrictMode>);
+
+/* The rows Commitments and Income are built from, with nothing behind them.
+   ──────────────────────────────────────────────────────────────────────────
+   Both sheets read the database the moment they open, so this harness -- which has
+   none -- could never render either, and both shipped twice without anyone seeing a
+   row. The layout bug that followed was exactly the kind a glance catches: a long
+   detail line pushed the figure off the right edge and the sheet scrolled sideways.
+
+   So the ROW is what is fixtured, not the sheet. ListRow is the whole of the shared
+   surface, the longest realistic strings are the interesting case, and the
+   accessibility sweep reaches this route like any other screen. */
+function ListRowsFixture({ onClose }: { onClose: () => void }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const rows = [
+    { name: "Rent", meta: "Monthly · next 1 Oct 2026 · ends 1 Dec 2026", value: "₹12,000.00" },
+    { name: "Event pot", meta: "₹1,000.00 of ₹3,500.00 paid · last 2 Oct 2026",
+      value: "₹2,500.00 left" },
+    { name: "Video subscription", meta: "Monthly · next 10 Oct 2026 · ends 10 Dec 2026",
+      value: "₹500.00" },
+    { name: "Sample mobile bill", meta: "due 30 Sep 2026", value: "₹600.00" },
+    { name: "Monthly income", meta: "next 1 Nov 2026 · 2 still to come", value: "₹50,000.00" },
+    { name: "Weekend travel reservation, booked on a friend's card",
+      meta: "one-off · on Splitwise · 14 Sep 2026", value: "₹5,000.00" },
+    { name: "Software subscription", meta: "Monthly · next 18 Oct 2026 · ends 18 Dec 2026",
+      value: "₹1,000.00" },
+    { name: "Internet bill", meta: "Monthly · next 16 Oct 2026 · ends 16 Dec 2026",
+      value: "₹800.00" },
+    { name: "Music subscription", meta: "Monthly · next 8 Oct 2026 · ends 8 Dec 2026",
+      value: "₹200.00" },
+    { name: "Furniture rental", meta: "due 31 Oct 2026", value: "₹1,500.00" },
+  ];
+  // Ten rows on purpose: fewer and the sheet hugs its content, which is the case
+  // that was never broken. The one worth looking at is the sheet that overflows.
+  return (
+    <Sheet title="Commitments" subtitle="Auto-pays post themselves; the rest you post" onClose={onClose}>
+      <button type="button" className="btn second">Add a one-off or a bill</button>
+      <p className="label" style={{ marginTop: 20, marginBottom: 8 }}>Paid as you go</p>
+      {rows.map((r) => (
+        <div className="prowitem" key={r.name}>
+          <ListRow {...r} open={open === r.name}
+                   onClick={() => setOpen(open === r.name ? null : r.name)} />
+          {open === r.name && (
+            <p className="sub">The panel that opens under a row lives in the sheet itself.</p>
+          )}
+        </div>
+      ))}
+    </Sheet>
+  );
+}

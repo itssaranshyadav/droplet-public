@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { logTransaction } from "./api";
-import { SETTLE, settlementReceived } from "./settle";
+import { SETTLE, SETTLE_PAID, settlementPaid, settlementReceived } from "./settle";
 import { dmy, istDate } from "./money";
 import { Effects, catColor, type Effect } from "./Bits";
 import Sheet from "./Sheet";
@@ -18,6 +18,12 @@ import Sheet from "./Sheet";
      you paid, all yours        amount, share defaults to amount
      you paid, part yours       amount, share
      someone else paid          amount IS your share, affects_balance false
+
+   A one-off is NOT here. It briefly was, as a toggle on this form, and it does not
+   belong: this sheet writes one row and changes nothing else, while a one-off moves
+   the baseline and writes a goal_changes row. Two very different weights behind one
+   Save button, with the heavier one a checkbox. It lives in Commitments now, beside
+   the other things that move the goal [see "One-offs"].
 
    The third is the one that could not be recorded at all before [0012]. Nothing
    left your account, so the amount asked for is your share alone -- the friend's
@@ -130,15 +136,10 @@ export default function AddSheet({ onClose, onSaved }: {
                onChange={(e) => setAmount((e.target as HTMLInputElement).value)} />
 
         <p className="label" style={{ marginBottom: 8 }}>Category</p>
-        {/* The sheet behind this listens for a downward drag to dismiss itself.
-            Swiping across the categories is a different gesture with the same
-            touches, so it is stopped here rather than left to the sheet's axis
-            lock alone -- belt and braces, because a misfire dismisses the form
-            mid-entry and loses what was typed. */}
-        <div className="chiprow" role="group" aria-label="Category"
-             onTouchStart={(e) => e.stopPropagation()}
-             onTouchMove={(e) => e.stopPropagation()}
-             onTouchEnd={(e) => e.stopPropagation()}>
+        {/* Wrapped rows, not a sideways scroll -- every category is on screen at
+            once, so there is no gesture here for the sheet's drag-to-dismiss to
+            compete with. */}
+        <div className="chiprow wrap" role="group" aria-label="Category">
           {CATEGORIES.map((c) => (
             <button key={c} type="button"
                     className={"fchip cat" + (category === c ? " on" : "")}
@@ -256,26 +257,30 @@ function expenseEffects(payer: Payer, split: boolean, share: number | null): Eff
    a barter on Splitwise was the other route and is gone; see settle.ts for the
    double-subtract that made it a trap rather than an option.
 
-   THERE IS NO "I paid". Paying a friend back writes `debit, my_share 0,
-   affects_balance true` -- which is exactly what Add Expense writes for a split
-   with a share of zero, down to the last column. It was a second door to one
-   row, and the worse of the two: it forced the category to Misc, where the other
-   lets you file the meal under what it was and find it again in the category
-   filter. Dropping it also makes this sheet one thing rather than two, since
-   both survivors are money arriving -- which is what the button is called.
+   "I settled" came back on 14 Sep 2026, and the sheet is called Settle up rather
+   than Credits because of it -- one of the three is now a debit.
+
+   It was removed once, for a reason that was right at the time: it wrote `debit,
+   my_share 0, affects_balance true`, exactly what Add Expense writes for a split
+   with a share of zero, and it forced the category to Misc where Add Expense let
+   the meal be filed under what it was. A second door to one row, and the worse of
+   the two.
+
+   What that argument missed is that a door nobody can find is not a door. Paying
+   a friend back through a form titled "Add expense", by typing a share of zero,
+   is not something the interface ever says out loud -- and "where is the option to
+   pay someone through Splitwise" was asked twice by the only person using this.
+   The old objection is answered rather than accepted: this option asks for the
+   category too, so nothing is lost by taking it.
 
    What Settle writes is settle.ts, shared with the same control on TxnSheet.
    The two used to hold a copy each, and had already begun to disagree on the
    note they wrote for one and the same event.                                 */
-type Dir = "in" | "money";
-
-// A stipend by hand, a gift, a reimbursement for something never split. The one
-// case where the position must NOT move [0015].
-const MONEY_EFFECTS: Effect[] = [
-  { k: "Bank balance", v: "Rises" },
-  { k: "This week's allowance", v: "No change" },
-  { k: "What you're owed", v: "No change" },
-];
+/* Two, both of them squaring a debt. "Money in" left for What's coming in
+   [17 Sep 2026]: a stipend, a gift and a reimbursement are all income, and income
+   had two doors -- one under a button called Settle up, where nothing is being
+   settled. This sheet is now one idea rather than two. */
+type Dir = "in" | "out";
 
 export function SettleSheet({ onClose, onSaved }: {
   onClose: () => void; onSaved: () => void;
@@ -283,6 +288,9 @@ export function SettleSheet({ onClose, onSaved }: {
   const [dir, setDir] = useState<Dir>("in");
   const [amount, setAmount] = useState("");
   const [note, setNote] = useState("");
+  // Only the outgoing settlement files under a category -- the two credits are Misc by
+  // construction [settle.ts]. Kept out of the way until that option is chosen.
+  const [category, setCategory] = useState("Food");
   const [when, setWhen] = useState(istToday());
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -299,18 +307,14 @@ export function SettleSheet({ onClose, onSaved }: {
       // Only a settlement moves what you're owed. Money arriving for any other
       // reason leaves the position alone [0015], and that flag is the only thing
       // separating these two rows.
-      await logTransaction(dir === "in"
-        ? settlementReceived("bank", {
-            amount: amountNum, note, occurred_at: occurredAtFor(when),
-          })
-        : {
-            amount: amountNum,
-            category: "Misc",
-            direction: "credit",
-            my_share: 0,
-            note: note.trim() || "Money in",
-            occurred_at: occurredAtFor(when),
-          });
+      await logTransaction(
+        dir === "in"
+          ? settlementReceived("bank", {
+              amount: amountNum, note, occurred_at: occurredAtFor(when),
+            })
+          : settlementPaid({
+              amount: amountNum, category, note, occurred_at: occurredAtFor(when),
+            }));
       onSaved();
       onClose();
     } catch (e2) {
@@ -320,20 +324,41 @@ export function SettleSheet({ onClose, onSaved }: {
   }
 
   return (
-    <Sheet title="Credits" onClose={onClose}
-           subtitle="Money arriving, never spending">
+    <Sheet title="Settle up" onClose={onClose}
+           subtitle="Squaring a debt, either way — never spending">
       <form onSubmit={submit}>
         <div className="segmented" role="group" aria-label="What happened">
           <button type="button" className={dir === "in" ? "on" : ""}
-                  aria-pressed={dir === "in"} onClick={() => setDir("in")}>Settle</button>
-          <button type="button" className={dir === "money" ? "on" : ""}
-                  aria-pressed={dir === "money"} onClick={() => setDir("money")}>Money in</button>
+                  aria-pressed={dir === "in"} onClick={() => setDir("in")}>They paid me</button>
+          <button type="button" className={dir === "out" ? "on" : ""}
+                  aria-pressed={dir === "out"} onClick={() => setDir("out")}>I paid them</button>
         </div>
 
         <label className="label" htmlFor="samt">Amount, rupees</label>
         <input id="samt" className="input big num" type="text" inputMode="decimal"
                value={amount} placeholder="0.00" autoFocus
                onChange={(e) => setAmount((e.target as HTMLInputElement).value)} />
+
+        {dir === "out" && (
+          <>
+            <p className="label" style={{ marginBottom: 8 }}>Category</p>
+            <div className="chiprow wrap" role="group" aria-label="Category">
+              {CATEGORIES.map((c) => (
+                <button key={c} type="button"
+                        className={"fchip cat" + (category === c ? " on" : "")}
+                        aria-pressed={category === c}
+                        onClick={() => setCategory(c)}>
+                  <span className="catdot" style={{ background: catColor(c) }} />
+                  {c}
+                </button>
+              ))}
+            </div>
+            <p className="sub">
+              What the original bill was, so it stays findable in the category filter.
+              It files the row; it never decides what the row does [invariant 2].
+            </p>
+          </>
+        )}
 
         <label className="label" htmlFor="snote">Note</label>
         <input id="snote" className="input" type="text" value={note} maxLength={200}
@@ -342,7 +367,15 @@ export function SettleSheet({ onClose, onSaved }: {
 
         <DateField id="swhen" value={when} onChange={setWhen} />
 
-        <Effects rows={dir === "money" ? MONEY_EFFECTS : SETTLE.bank.effects} />
+        <Effects rows={dir === "out" ? SETTLE_PAID.bank.effects : SETTLE.bank.effects} />
+        {dir === "out" && (
+          <p className="sub">
+            Owed rises because a debt sits inside that one net figure as a negative,
+            and paying it removes the negative. If the bill that created it was never
+            logged here, confirm the Splitwise reading on Plan instead — there is
+            nothing for this to cancel.
+          </p>
+        )}
 
         <button className="btn" disabled={!canSave}>{busy ? "Saving…" : "Save"}</button>
         {err && <p className="foot err" role="status">{err}</p>}

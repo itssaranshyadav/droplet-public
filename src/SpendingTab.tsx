@@ -221,9 +221,13 @@ function dayLabel(date: string, today: string): string {
   return `${weekday(date)} ${sameYear ? dm(date) : dmy(date)}`;
 }
 
+/* Direction first, commitment second, and that order matters [18 Sep 2026]. The
+   old version returned "fixed" and stopped, so an auto-posted stipend -- a credit,
+   and the clearest money-arriving row in the ledger -- rendered in the same grey as
+   the rent. Commitment now only sets the weight [rule 3]. */
 function tone(t: Txn): string {
-  if (!t.is_discretionary) return "fixed";
-  return t.direction === "credit" ? "credit" : "";
+  const dir = t.direction === "credit" ? "credit" : "debit";
+  return t.is_discretionary ? dir : dir + " fixed";
 }
 
 /* Facts about the row, and no reasoning about them. It used to carry a clause

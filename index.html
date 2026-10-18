@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <!-- One per theme. A single theme-color cannot serve an app that follows the
+         system: the old #0b0d10 tinted the status bar near-black behind a page
+         whose light ground is #F2F4F7. Values are the two --bg tokens. -->
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#FFFFFF" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <!-- `default`, not `black-translucent`. black-translucent forces WHITE status
+         bar text and runs the page under the bar; on the light theme that is white
+         on #F2F4F7, i.e. invisible, and it also overrides theme-color on iOS so the
+         two lines above would have done nothing. `default` keeps the web view below
+         the status bar and lets iOS pick the text colour from system appearance.
+         Every safe-area inset in styles.css is already written to survive going to
+         zero, which is what this makes happen. -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <link rel="apple-touch-icon" href="/icon-180.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>Droplet</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -10,12 +10,17 @@ set -euo pipefail
 : "${SUPABASE_URL:?}" "${SERVICE_KEY:?}"
 mkdir -p backups
 
-# All twelve tables. `assets` carries name and is_liability and is the parent of
+# All fourteen tables. `assets` carries name and is_liability and is the parent of
 # `asset_snapshots`: omit it and a restore leaves v_net_worth unreconstructable.
 # `merchants` is referenced by transactions.merchant_id.
+# `transaction_adjustments` is the log of edits and deletions made to rows already inside
+# a Splitwise reading [0021, 0040]. Since 0040 it is the ONLY record that a deleted row
+# ever existed, and the position is wrong without it: after a restore the reading survives
+# but the changes made to the ledger since it do not.
 TABLES=(
   accounts categories merchants transactions budgets assets asset_snapshots
   recurring_rules planned_transactions goals goal_changes balance_reconciliations
+  committed_amount_changes transaction_adjustments
 )
 
 for t in "${TABLES[@]}"; do

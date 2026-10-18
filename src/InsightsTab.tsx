@@ -2,15 +2,17 @@ import { useMemo, useState } from "react";
 import {
   dmy, endOfMonth, inr, inrExact, istDate, monthName, num,
 } from "./money";
-import { TXN_LIMIT, type DriftRow, type GoalProjection, type GoalState, type MonthRow, type Txn }
+import { TXN_LIMIT, type DriftRow, type GoalProjection, type GoalState, type MonthRow,
+         type NetWorth, type Reconciliation, type SplitwisePosition, type Txn }
   from "./api";
 import {
-  categoryMovers, committedTotal, discretionaryRows, moverWindows,
+  MOVER_MIN_MINOR, categoryMovers, committedTotal, discretionaryRows, moverWindows,
   signedMinor, totalOf,
 } from "./totals";
 import { PathChart, WeekBars } from "./Chart";
 import { Card, CategoryRows, Icon, SectionHead, Spectrum, catColor } from "./Bits";
 import Sheet from "./Sheet";
+import Position from "./Position";
 
 /* Insights.
    ──────────────────────────────────────────────────────────────────────────
@@ -20,26 +22,33 @@ import Sheet from "./Sheet";
    what it meant.
 
    The path leads and stays put: it is the only thing here that answers "am I
-   going to make it", and it belongs to no period. Everything periodic sits
-   under a segmented control instead of stacking, because week-by-week and
-   month-by-month answer the same question at two resolutions and reading both
-   at once is what made this tab a scroll.
+   going to make it", and it belongs to no period. Everything else sits under
+   one segmented control rather than stacking -- week-by-week, month-by-month
+   and yours-vs-committed are three readings of the same ledger, and reading
+   all three at once is what made this tab a scroll.
 
    "Where it goes" and "Your pace" came off. The pace figure is a restatement of
    the path's own slope against the baseline, and the category breakdown is one
    tap away in the feed's category filter, which can also show the rows behind
    any total -- something the ring here never could.                          */
 
-export type Grain = "week" | "month";
+export type Grain = "week" | "month" | "split";
 
 export default function InsightsTab({ g, drift, txns, proj, months, onCategory,
+                                     nw, sw, rec, onSaved,
                                      initialGrain = "week" }: {
   g: GoalState;
   drift: DriftRow[];
   txns: Txn[];
   proj: GoalProjection | null;
   months: MonthRow[];
-  onCategory: (c: string) => void;
+  // Picking a mover filters the ledger, which is the rest of this same tab now.
+  onCategory: (c: string | null) => void;
+  // Passed straight through to the Position block at the foot of this screen.
+  nw: NetWorth | null;
+  sw: SplitwisePosition | null;
+  rec: Reconciliation | null;
+  onSaved: () => void;
   // Only the dev harness passes this, so a screenshot and the accessibility
   // sweep can reach the month view without a synthetic tap.
   initialGrain?: Grain;
@@ -65,6 +74,12 @@ export default function InsightsTab({ g, drift, txns, proj, months, onCategory,
 
   return (
     <>
+      {/* Order set 17 Sep 2026: where you stand, then how you got here, then the
+          week, then why this week's figure differs from the baseline, then whose
+          money it was. Position leads because it is the only block that answers a
+          question you might have arrived with. */}
+      <Position g={g} nw={nw} sw={sw} rec={rec} proj={proj} onSaved={onSaved} />
+
       <SectionHead
         title="The path"
         aside={proj ? `Week ${proj.elapsed_weeks + 1} of ${Math.ceil(proj.horizon_days / 7)}` : undefined}
@@ -94,26 +109,26 @@ export default function InsightsTab({ g, drift, txns, proj, months, onCategory,
         )}
       </Card>
 
-      <div className="segmented" role="group" aria-label="Period"
-           style={{ marginTop: 18 }}>
+      <div className="segmented period" role="group" aria-label="Period">
         <button type="button" className={grain === "week" ? "on" : ""}
                 aria-pressed={grain === "week"}
                 onClick={() => setGrain("week")}>Week by Week</button>
         <button type="button" className={grain === "month" ? "on" : ""}
                 aria-pressed={grain === "month"}
                 onClick={() => setGrain("month")}>Month by Month</button>
+        <button type="button" className={grain === "split" ? "on" : ""}
+                aria-pressed={grain === "split"}
+                onClick={() => setGrain("split")}>Yours vs Committed</button>
       </div>
 
       {grain === "week" && (
         <>
           <SectionHead title="Week by week" />
+          {/* No caption. The chart labels its own axis and every bar is
+              tap-to-select, so the sentence under it was describing what the
+              picture already showed. */}
           <Card>
             <WeekBars rows={started} />
-            <p className="sub">
-              One bar per week, labelled by the date it starts. The rule across it is
-              that week's baseline. The first and last weeks are short, so theirs are
-              prorated.
-            </p>
           </Card>
         </>
       )}
@@ -184,6 +199,36 @@ export default function InsightsTab({ g, drift, txns, proj, months, onCategory,
         </>
       )}
 
+      {grain === "split" && (
+        <>
+          <SectionHead title="Yours vs committed" />
+          <Card>
+            <p className="lede">
+              {committed === 0
+                ? <>All <b className="ok num">{inr(logged)}</b> that has left your account
+                    so far was yours to decide — nothing committed has posted yet.</>
+                : <>Of the <b className="num">{inr(logged + committed)}</b> that left your
+                    account, <b className="ok num">{inr(logged)}</b> was yours to decide.</>}
+            </p>
+            <Spectrum tall parts={[
+              { key: "d", minor: Math.max(0, logged), color: "var(--accent)" },
+              { key: "c", minor: Math.max(0, committed), color: "var(--c-fixed)" },
+            ]} />
+            <CategoryRows rows={splitRows(logged, committed)} />
+            <button type="button" className="disclose" onClick={() => setWhy("split")}
+                    aria-expanded={false}>
+              <span>Why committed spend is shown separately</span>
+              <span aria-hidden="true">›</span>
+            </button>
+            {truncated && (
+              <p className="notice warn">
+                Partial totals: the ledger has outgrown one fetch of {TXN_LIMIT} rows.
+              </p>
+            )}
+          </Card>
+        </>
+      )}
+
       {movers.length > 0 && (
         <>
           <SectionHead title="Biggest movers" aside="Last 30 days" />
@@ -206,37 +251,13 @@ export default function InsightsTab({ g, drift, txns, proj, months, onCategory,
             />
             <p className="sub">
               Against the 30 days before, both windows ending yesterday. Only moves
-              above {inr(25_000)} are listed.
+              above {inr(MOVER_MIN_MINOR)} are listed.
             </p>
           </Card>
         </>
       )}
 
-      <SectionHead title="Yours vs committed" />
-      <Card>
-        <p className="lede">
-          {committed === 0
-            ? <>All <b className="ok num">{inr(logged)}</b> that has left your account
-                so far was yours to decide — nothing committed has posted yet.</>
-            : <>Of the <b className="num">{inr(logged + committed)}</b> that left your
-                account, <b className="ok num">{inr(logged)}</b> was yours to decide.</>}
-        </p>
-        <Spectrum tall parts={[
-          { key: "d", minor: Math.max(0, logged), color: "var(--accent)" },
-          { key: "c", minor: Math.max(0, committed), color: "var(--c-fixed)" },
-        ]} />
-        <CategoryRows rows={splitRows(logged, committed)} />
-        <button type="button" className="disclose" onClick={() => setWhy("split")}
-                aria-expanded={false}>
-          <span>Why committed spend is shown separately</span>
-          <span aria-hidden="true">›</span>
-        </button>
-        {truncated && (
-          <p className="notice warn">
-            Partial totals: the ledger has outgrown one fetch of {TXN_LIMIT} rows.
-          </p>
-        )}
-      </Card>
+
 
       {why === "path" && (
         <Sheet title="The dashed line" onClose={() => setWhy(null)}>
@@ -285,7 +306,7 @@ function splitRows(logged: number, committed: number) {
     {
       key: "c", name: "Committed", color: "var(--c-fixed)", minor: committed,
       pct: total > 0 ? 100 - d : 0,
-      meta: "posts itself, never touches your allowance",
+      meta: "never touches your allowance",
     },
   ];
 }
