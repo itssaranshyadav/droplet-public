@@ -19,18 +19,17 @@ const axe = readFileSync("node_modules/axe-core/axe.min.js", "utf8");
 const SCREENS = [
   ["today", "/preview.html?tab=today&data=full"],
   ["today-over", "/preview.html?tab=today&data=full&state=over"],
-  ["today-empty", "/preview.html?tab=today&state=empty"],
-  // The ledger is the tail of this same route now [21 Sep 2026], so "insights"
-  // alone covers both the summaries and the transaction list beneath them.
-  ["insights", "/preview.html?tab=insights&data=late"],
-  ["insights-month", "/preview.html?tab=insights&data=late&grain=month"],
+  ["today-fresh", "/preview.html?tab=today&data=full&state=fresh"],
+  ["today-sparse", "/preview.html?tab=today"],
+  // The ledger is the tail of this same route, so "insights" covers both the
+  // summaries and the transaction list beneath them.
+  ["insights", "/preview.html?tab=insights&data=full"],
+  ["insights-month", "/preview.html?tab=insights&data=full&grain=month"],
+  ["insights-split", "/preview.html?tab=insights&data=full&grain=split"],
   ["insights-sparse", "/preview.html?tab=insights"],
-  // The Position card lives at the foot of Insights now, so its two warning states
-  // are reached through that tab. Both put a notice and a tappable row on screen
-  // that the default fixture does not.
-  ["insights-unchecked", "/preview.html?tab=insights&data=full&state=unchecked"],
-  ["insights-bankgap", "/preview.html?tab=insights&data=full&state=bankgap"],
-  ["insights-split", "/preview.html?tab=insights&data=late&grain=split"],
+  // The wallet open, so its cards, dots, net worth line and actions are audited too.
+  ["wallet", "/preview.html?tab=insights&data=full&wallet=open"],
+  ["wallet-unchecked", "/preview.html?tab=insights&data=full&state=unchecked&wallet=open"],
   ["add-sheet", "/preview.html?tab=today&data=full&sheet=add"],
   ["settle-sheet", "/preview.html?tab=today&data=full&sheet=settle"],
   // The row Commitments and Income are both lists of. Neither sheet can render in
@@ -39,6 +38,13 @@ const SCREENS = [
   ["list-rows", "/preview.html?tab=today&data=full&sheet=lists"],
   // The one-off form, including the split field and its share input [18 Sep 2026].
   ["one-off-sheet", "/preview.html?tab=today&data=full&sheet=oneoff"],
+  ["move-sheet", "/preview.html?tab=insights&data=full&sheet=move"],
+  ["money-in-sheet", "/preview.html?tab=insights&data=full&sheet=moneyin"],
+  ["fresh-sheet", "/preview.html?tab=insights&data=full&sheet=fresh"],
+  ["bank-sheet", "/preview.html?tab=insights&data=full&state=bankgap&sheet=bank"],
+  ["splitwise-sheet", "/preview.html?tab=insights&data=full&sheet=splitwise"],
+  // The avatar's sheet, with the System / Light / Dark choice [8 Nov 2026].
+  ["account-sheet", "/preview.html?tab=today&data=full&sheet=account"],
   ["sign-in", "/"],
 ];
 
@@ -101,7 +107,7 @@ const ctx = await browser.newContext({
   viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true,
 });
 const page = await ctx.newPage();
-await page.goto(base + "/preview.html?tab=insights&data=late", { waitUntil: "networkidle" });
+await page.goto(base + "/preview.html?tab=insights&data=full", { waitUntil: "networkidle" });
 await page.addStyleTag({ content: "html { font-size: 200% !important; }" });
 await page.waitForTimeout(250);
 const overflow = await page.evaluate(() => ({

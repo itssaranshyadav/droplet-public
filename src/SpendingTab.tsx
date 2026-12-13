@@ -2,8 +2,8 @@ import { useMemo, useState } from "react";
 import {
   addDays, dm, dmy, endOfMonth, inrExact, istDate, istTime, num, weekday,
 } from "./money";
-import { TXN_LIMIT, type GoalState, type Txn } from "./api";
-import { categoriesOf, dayGroups, discretionaryRows, signedMinor, totalOf } from "./totals";
+import { TXN_LIMIT, type Txn } from "./api";
+import { categoriesOf, dayGroups, discretionaryRows, signedMinor, sinceWindow, totalOf } from "./totals";
 import { Card, CategoryRows, Glyph, Icon, catColor } from "./Bits";
 import Sheet from "./Sheet";
 
@@ -13,16 +13,19 @@ import Sheet from "./Sheet";
    The card-per-day version turned a scan into a stack of separate objects and
    pushed the first transaction 1,200px down the old Expenses tab.
 
-   Amounts sit in plain ink. Painting every debit alarm-red made colour carry
-   no information -- almost every row is a debit -- while the two rows that
-   genuinely differ got no more emphasis than a coffee. Now exactly two are
-   tinted: a refund that nets against your allowance, and committed spend that
-   never touches it.                                                          */
+   Amounts carry their direction [rule 3]: debits in --out, credits in --good. A
+   committed row is told apart by weight, not hue.
+
+   `today` and `weekStart` come from v_spend_forecast, so "This week" here is the
+   same Monday-to-Sunday week as Today's; `since` is when tracking began.        */
 
 export type Range = "all" | "week" | "month";
 
-export default function SpendingTab({ g, txns, category, onCategory, onOpenTxn }: {
-  g: GoalState;
+export default function SpendingTab({ today, weekStart, since, txns, category, onCategory,
+                                     onOpenTxn }: {
+  today: string;
+  weekStart: string;
+  since: string;
   txns: Txn[];
   category: string | null;
   onCategory: (c: string | null) => void;
@@ -32,10 +35,10 @@ export default function SpendingTab({ g, txns, category, onCategory, onOpenTxn }
   const [range, setRange] = useState<Range>("all");
   const [picker, setPicker] = useState(false);
 
-  const effTo = addDays(g.today, g.days_left_in_week - 1);
-  const effFrom = addDays(effTo, -(g.days_in_week - 1));
-  const monthFrom = g.today.slice(0, 8) + "01";
-  const monthTo = endOfMonth(g.today);
+  const effFrom = weekStart;
+  const effTo = addDays(weekStart, 6);
+  const monthFrom = today.slice(0, 8) + "01";
+  const monthTo = endOfMonth(today);
 
   const window = range === "week" ? { from: effFrom, to: effTo }
                : range === "month" ? { from: monthFrom, to: monthTo }
@@ -56,39 +59,34 @@ export default function SpendingTab({ g, txns, category, onCategory, onOpenTxn }
     return true;
   }), [txns, category, window?.from, window?.to, needle]);
 
-  // The summary counts what counts: discretionary rows inside the goal horizon,
-  // by the same rule v_discretionary_txn uses. A filtered view narrows it, so
-  // the line always describes what is actually on screen.
-  const disc = shown.filter((t) => t.counts_spend);
-  const inHorizon = disc.filter((t) => {
-    const d = istDate(t.occurred_at);
-    return d >= g.start_date && d <= g.target_date;
-  });
-  const total = totalOf(inHorizon);
+  // The summary counts what counts: rows marked counts_spend since tracking began, by
+  // the rule v_txn_feed decides. A filtered view narrows it, so the line always
+  // describes what is actually on screen.
+  const total = totalOf(discretionaryRows(shown, sinceWindow(since)));
 
   // In the week view every day that has happened gets a header, empty ones
   // included: across seven rows a day with nothing logged is information. Days
   // still to come are not gaps in the data and are left out, and over the whole
-  // horizon this would be ninety blank headers -- so the other ranges show only
+  // ledger this would be a hundred blank headers -- so the other ranges show only
   // what exists.
   const groups = useMemo(() => {
     const found = dayGroups(shown);
     if (range !== "week") return found;
     const byDate = new Map(found.map((d) => [d.date, d]));
     const out = [];
-    const from = effTo < g.today ? effTo : g.today;
+    const from = effTo < today ? effTo : today;
     for (let d = from; d >= effFrom; d = addDays(d, -1)) {
       out.push(byDate.get(d) ?? { date: d, items: [] });
     }
     return out;
-  }, [shown, range, effFrom, effTo, g.today]);
+  }, [shown, range, effFrom, effTo, today]);
   const truncated = txns.length >= TXN_LIMIT;
 
-  // Categories for the picker, with each one's total across the whole horizon
-  // so the sheet is useful rather than a bare list of names.
+  // Categories for the picker, each with its total since tracking began, so the
+  // sheet is useful rather than a bare list of names.
   const allCats = useMemo(
-    () => categoriesOf(discretionaryRows(txns, g)).filter((c) => c.minor !== 0),
-    [txns, g.start_date, g.target_date],
+    () => categoriesOf(discretionaryRows(txns, sinceWindow(since))).filter((c) => c.minor !== 0),
+    [txns, since],
   );
 
   return (
@@ -127,10 +125,7 @@ export default function SpendingTab({ g, txns, category, onCategory, onOpenTxn }
       </div>
 
       <p className="summaryline num">
-        {inrExact(total)} discretionary{" "}
-        {range === "all" ? `since ${dmy(g.start_date)}`
-         : range === "week" ? "this week" : "this month"}
-        {" · "}{shown.length} {shown.length === 1 ? "entry" : "entries"}
+        {inrExact(total)}{" · "}{shown.length} {shown.length === 1 ? "entry" : "entries"}
       </p>
 
       {truncated && (
@@ -151,13 +146,13 @@ export default function SpendingTab({ g, txns, category, onCategory, onOpenTxn }
       {groups.map((day) => {
         // The day's net discretionary spend among the rows shown. A day whose
         // only entry is committed reads as a dash, which is correct: none of it
-        // touched the allowance.
+        // is in a week.
         const net = day.items.reduce(
           (a, t) => a + (t.counts_spend ? signedMinor(t) : 0), 0);
         return (
           <div key={day.date}>
             <h3 className="datehead">
-              <span>{dayLabel(day.date, g.today)}</span>
+              <span>{dayLabel(day.date, today)}</span>
               <span className="total num">{net === 0 ? "—" : inrExact(net)}</span>
             </h3>
             {day.items.map((t) => (
@@ -166,12 +161,12 @@ export default function SpendingTab({ g, txns, category, onCategory, onOpenTxn }
                 <span>
                   <span className="tname">
                     {t.note ?? t.category_name ?? "—"}
-                    {/* "auto" only for debits, which are what post_due_commitments
-                        actually writes. A linked credit is income logged by hand
-                        through the Income sheet -- [0003] never auto-posts one -- so
-                        calling it "auto" would claim a schedule that never ran. */}
-                    {!t.is_discretionary && (
-                      <em className="chip">{t.direction === "debit" ? "auto" : "linked"}</em>
+                    {/* One-offs and manual payments do not carry the Auto badge. */}
+                    {t.direction === "debit" && t.source === "autopost" && t.recurring_rule_id !== null && (
+                      <span className="txn-badge">Auto</span>
+                    )}
+                    {t.direction === "credit" && !t.is_discretionary && (
+                      <span className="txn-badge">linked</span>
                     )}
                   </span>
                   <span className="tmeta">{subtitle(t)}</span>
@@ -187,7 +182,7 @@ export default function SpendingTab({ g, txns, category, onCategory, onOpenTxn }
 
       {picker && (
         <Sheet title="Category"
-               subtitle={`Discretionary spend since ${dmy(g.start_date)}`}
+               subtitle={`Discretionary spend since ${dmy(since)}`}
                onClose={() => setPicker(false)}>
           <Card flush>
             <CategoryRows
@@ -201,7 +196,7 @@ export default function SpendingTab({ g, txns, category, onCategory, onOpenTxn }
                   pct: c.pct,
                   meta: `${c.n} ${c.n === 1 ? "entry" : "entries"}`,
                 })),
-              ].map((r) => (r.key === "" ? { ...r, trend: undefined } : r))}
+              ]}
               onPick={(key) => { onCategory(key || null); setPicker(false); }}
             />
           </Card>
@@ -211,9 +206,8 @@ export default function SpendingTab({ g, txns, category, onCategory, onOpenTxn }
   );
 }
 
-// The year is dropped for dates inside the current one. A 117-day horizon is
-// entirely within one year, so printing it on every header was 40 repetitions
-// of a constant.
+// The year is dropped for dates inside the current one; printing it on every header
+// of a year was the same four digits over and over.
 function dayLabel(date: string, today: string): string {
   if (date === today) return `Today · ${weekday(date)} ${dm(date)}`;
   if (date === addDays(today, -1)) return `Yesterday · ${weekday(date)} ${dm(date)}`;

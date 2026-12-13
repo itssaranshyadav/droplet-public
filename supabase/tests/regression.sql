@@ -1233,9 +1233,9 @@ insert into _r (line) select chk('[0036] a month is stripped from the end of a n
   (planned_stem('Shared rental Sep') || '|' || planned_stem('Rent December') || '|'
      || planned_stem('Mobile #3 Sept 2026') = 'Shared rental|Rent|Mobile #3')::int, 1);
 insert into _r (line) select chk('[0036] a word that merely begins with a month is kept',
-  (planned_stem('Gift for Mayank') || '|' || planned_stem('Trip to Mars') || '|'
+  (planned_stem('Gift for Sam') || '|' || planned_stem('Trip to Mars') || '|'
      || planned_stem('Doctor Decathlon')
-     = 'Gift for Mayank|Trip to Mars|Doctor Decathlon')::int, 1);
+     = 'Gift for Sam|Trip to Mars|Doctor Decathlon')::int, 1);
 
 do $$
 declare
@@ -2032,6 +2032,411 @@ select save_splitwise_reading('1.00');
 reset role;
 insert into _r (line) select chk('[0042] it works under the app''s role',
   (select s.value_minor from asset_snapshots s join assets a on a.id = s.asset_id where a.name = 'Splitwise'), 100);
+
+-- ── [0043] a savings account, and a weekly forecast that needs no goal ──────────
+--
+-- Runs last, on a ledger every other block has already written to, so every figure is
+-- a delta from a baseline read on the spot, or is rebuilt here from the view's own
+-- inputs by a different route. The Savings account is the one 0043 inserts.
+--
+-- Since 0043 there are two accounts, so every earlier read of "the" balance in this
+-- file names Demo bank: `(select balance_minor from v_account_balance)` and
+-- `(select id from accounts limit 1)` would otherwise error on a second row, or pick
+-- whichever account came first.
+
+create temp table _w43 as
+  select date_trunc('week', now() at time zone 'Asia/Kolkata')::date   as cw,
+         (now() at time zone 'Asia/Kolkata')::date                      as today;
+
+-- The forecast rebuilt by exponential smoothing over complete weeks, oldest first:
+-- S = spend + d·S, W = 1 + d·W, forecast = S / W. The same figure as
+-- Σ d^age · spend / Σ d^age, reached without ages, window functions or power().
+create function pg_temp._fc43() returns bigint language plpgsql as $$
+declare r record; d numeric; s numeric := 0; w numeric := 0; n int := 0;
+begin
+  select decay into d from forecast_settings;
+  for r in select spend_minor from v_spend_week where is_complete order by week_start loop
+    s := r.spend_minor + d * s;  w := 1 + d * w;  n := n + 1;
+  end loop;
+  if n = 0 then return (select carry_minor from forecast_settings); end if;
+  return round(s / w);
+end $$;
+
+insert into _r (line) select chk('[0043] the usual week is the decay-weighted mean of complete weeks',
+  (select weekly_minor from v_spend_forecast), pg_temp._fc43());
+insert into _r (line) select chk('[0043] ...using every complete week since starts_on',
+  (select weeks_used from v_spend_forecast),
+  (select (cw - (select starts_on from forecast_settings)) / 7 from _w43));
+insert into _r (line) select chk('[0043] the current week is in v_spend_week and is not complete',
+  (select count(*) from v_spend_week w, _w43 where w.week_start = _w43.cw and not w.is_complete), 1);
+insert into _r (line) select chk('[0043] ...and no other week is incomplete',
+  (select count(*) from v_spend_week where not is_complete), 1);
+insert into _r (line) select chk('[0043] spent this week is the current week''s row',
+  (select spent_this_week_minor from v_spend_forecast),
+  (select spend_minor from v_spend_week w, _w43 where w.week_start = _w43.cw));
+insert into _r (line) select chk('[0043] left this week is the usual week less spent',
+  (select left_this_week_minor from v_spend_forecast),
+  (select weekly_minor - spent_this_week_minor from v_spend_forecast));
+insert into _r (line) select chk('[0043] days left in the week count today',
+  (select days_left_in_week from v_spend_forecast),
+  (select 8 - extract(isodow from today) from _w43));
+
+-- A decay of 1 is a plain mean: the weighting reduces to what it should.
+update forecast_settings set decay = 1;
+insert into _r (line) select chk('[0043] at decay 1 the usual week is the plain mean',
+  (select weekly_minor from v_spend_forecast),
+  (select round(avg(spend_minor)) from v_spend_week where is_complete));
+update forecast_settings set decay = 0.70;
+
+-- Zero-spend weeks are weeks. Counting from June, before the ledger opened, every Monday
+-- is a row, and the column sums to what the feed says directly.
+update forecast_settings set starts_on = '2026-06-01';
+insert into _r (line) select chk('[0043] every Monday from starts_on is a row, quiet weeks included',
+  (select count(*) from v_spend_week), (select (cw - date '2026-06-01') / 7 + 1 from _w43));
+insert into _r (line) select chk('[0043] ...and the weeks sum to the feed''s own total over the same span',
+  (select sum(spend_minor) from v_spend_week),
+  (select coalesce(sum(case when direction = 'debit' then my_share_minor else -my_share_minor end), 0)
+     from v_txn_feed, _w43
+    where counts_spend
+      and (occurred_at at time zone 'Asia/Kolkata')::date between date '2026-06-01' and cw + 6));
+update forecast_settings set starts_on = '2026-08-31';
+
+-- What counts toward a week is counts_spend's answer and nothing else, bucketed in IST.
+create temp table _sw0 as select week_start, spend_minor from v_spend_week;
+create temp table _pl43 as
+with ins as (
+  insert into planned_transactions
+    (name, account_id, category_id, amount_minor, direction, expected_on, posted)
+  select 'Test 0043 one-off', a.id, c.id, 500000, 'debit', (select cw - 5 from _w43), true
+  from accounts a, categories c
+  where a.name = 'Demo bank' and c.name = 'Shopping'
+  returning id
+)
+select id from ins;
+-- 02:00 IST on the Monday of the last complete week is 20:30 UTC on the Sunday before.
+create temp table _d43 as select t_ins(
+  ((((select cw from _w43) - 7) + time '02:00') at time zone 'Asia/Kolkata')::text,
+  43000, 43000, 'Food') as id;
+select t_ins(((((select cw from _w43) - 6) + time '13:00') at time zone 'Asia/Kolkata')::text,
+  94800, 47400, 'Food');                                              -- shared: the share counts
+select t_ins(((((select cw from _w43) - 6) + time '14:00') at time zone 'Asia/Kolkata')::text,
+  10000, 10000, 'Food', 'credit', 'manual', null, null,
+  (select id from _d43));                                             -- its refund nets
+select t_ins(((((select cw from _w43) - 5) + time '09:00') at time zone 'Asia/Kolkata')::text,
+  160000, 160000, 'Rent', 'debit', 'autopost',
+  (select id from recurring_rules order by name limit 1));            -- an auto-pay
+select t_ins(((((select cw from _w43) - 5) + time '10:00') at time zone 'Asia/Kolkata')::text,
+  500000, 500000, 'Shopping', 'debit', 'app', null, (select id from _pl43)); -- a one-off
+select t_ins(((((select cw from _w43) - 5) + time '11:00') at time zone 'Asia/Kolkata')::text,
+  30000, 0, 'Misc', 'credit');                                        -- a settlement
+select t_ins(((((select cw from _w43) + 7) + time '11:00') at time zone 'Asia/Kolkata')::text,
+  70000, 70000, 'Food');                                              -- next week
+
+insert into _r (line) select chk('[0043] a Monday-02:00-IST row, a share and a refund move their own week by 434.00',
+  (select w.spend_minor - b.spend_minor from v_spend_week w join _sw0 b using (week_start), _w43
+    where w.week_start = _w43.cw - 7), 43000 + 47400 - 10000);
+insert into _r (line) select chk('[0043] ...the week before it does not move (UTC would have put the 02:00 row there)',
+  (select w.spend_minor - b.spend_minor from v_spend_week w join _sw0 b using (week_start), _w43
+    where w.week_start = _w43.cw - 14), 0);
+insert into _r (line) select chk('[0043] auto-pays, one-offs, settlements and next week''s row move no week',
+  (select sum(w.spend_minor - b.spend_minor) from v_spend_week w join _sw0 b using (week_start)),
+  43000 + 47400 - 10000);
+insert into _r (line) select chk('[0043] a week in the future is not a row',
+  (select count(*) from v_spend_week w, _w43 where w.week_start > _w43.cw), 0);
+insert into _r (line) select chk('[0043] the forecast still equals its rebuild after the ledger moved',
+  (select weekly_minor from v_spend_forecast), pg_temp._fc43());
+
+-- ── a transfer moves money between accounts and touches nothing else ──
+create temp table _x43 as select
+  (select balance_minor from v_account_balance b join accounts a on a.id = b.account_id
+    where a.role = 'spending')                               as sbi,
+  (select balance_minor from v_account_balance b join accounts a on a.id = b.account_id
+    where a.role = 'savings')                                as sav,
+  (select net_worth_minor from v_net_worth)                  as nw,
+  (select spent_this_week_minor from v_spend_forecast)       as spent,
+  (select weekly_minor from v_spend_forecast)                as weekly,
+  (select sum(spend_minor) from v_spend_week)                as weeks,
+  (select expected_minor from v_splitwise_position)          as sw,
+  (select count(*) from transaction_adjustments)             as adj,
+  (select bank_now_minor from balance_on((now() at time zone 'Asia/Kolkata')::date + 10)) as bo;
+
+create temp table _g43 as select transfer_to_savings('10000.50') as g;
+
+insert into _r (line) select chk('[0043] a transfer lowers the bank by the amount',
+  (select balance_minor from v_account_balance b join accounts a on a.id = b.account_id
+    where a.role = 'spending') - (select sbi from _x43), -1000050);
+insert into _r (line) select chk('[0043] ...and raises Savings by the same amount',
+  (select balance_minor from v_account_balance b join accounts a on a.id = b.account_id
+    where a.role = 'savings') - (select sav from _x43), 1000050);
+insert into _r (line) select chk('[0043] ...net worth does not move',
+  (select net_worth_minor from v_net_worth) - (select nw from _x43), 0);
+insert into _r (line) select chk('[0043] ...spent this week does not move',
+  (select spent_this_week_minor from v_spend_forecast) - (select spent from _x43), 0);
+insert into _r (line) select chk('[0043] ...no week moves, nor the usual week',
+  (select sum(spend_minor) from v_spend_week) - (select weeks from _x43)
+  + (select weekly_minor from v_spend_forecast) - (select weekly from _x43), 0);
+insert into _r (line) select chk('[0043] ...the Splitwise position does not move, and nothing is logged against it',
+  (select expected_minor from v_splitwise_position) - (select sw from _x43)
+  + (select count(*) from transaction_adjustments) - (select adj from _x43), 0);
+insert into _r (line) select chk('[0043] ...balance_on''s bank falls with the bank',
+  (select bank_now_minor from balance_on((now() at time zone 'Asia/Kolkata')::date + 10))
+  - (select bo from _x43), -1000050);
+insert into _r (line) select chk('[0043] it is two legs sharing one transfer_group_id: a debit on the bank, a credit on Savings',
+  (select count(*) from transactions t join accounts a on a.id = t.account_id
+    where t.transfer_group_id = (select g from _g43) and t.is_transfer and t.source = 'transfer'
+      and t.my_share_minor = 0 and t.amount_minor = 1000050
+      and ((t.direction = 'debit' and a.role = 'spending') or (t.direction = 'credit' and a.role = 'savings'))), 2);
+insert into _r (line) select chk('[0043] ...neither leg counts as spend',
+  (select count(*) from v_txn_feed f join transactions t using (id)
+    where t.transfer_group_id = (select g from _g43) and f.counts_spend), 0);
+
+-- Every shape the typed figure may take, converted exactly; every other one refused.
+do $$
+declare c record;
+begin
+  for c in select * from (values
+      ('4.85', 485::bigint), ('  42 ', 4200::bigint), ('.5', 50::bigint), ('5.', 500::bigint),
+      ('+7', 700::bigint), ('0.01', 1::bigint), ('999999999.99', 99999999999::bigint)
+    ) v(typed, want)
+  loop
+    insert into _r (line) values (chk('[0043] ' || quote_literal(c.typed) || ' is ' || c.want || ' paise',
+      typed_rupees_to_paise(c.typed), c.want));
+  end loop;
+end $$;
+
+do $$
+declare bad text; refused int := 0; before bigint; after bigint; anchor timestamptz;
+begin
+  select count(*) into before from transactions;
+  foreach bad in array array['12.345', '0', '0.00', '-5', '-0.01', '', '   ', 'abc', '1e3',
+                             '1,000', '1234567890', '.', '.123'] loop
+    begin perform transfer_to_savings(bad); exception when others then refused := refused + 1; end;
+  end loop;
+  begin perform transfer_to_savings(null); exception when others then refused := refused + 1; end;
+  select opening_balance_as_of into anchor from accounts where role = 'savings';
+  begin perform transfer_to_savings('100', anchor); exception when others then refused := refused + 1; end;
+  begin perform transfer_to_savings('100', now() + interval '25 hours'); exception when others then refused := refused + 1; end;
+  begin perform transfer_to_savings('100', null); exception when others then refused := refused + 1; end;
+  begin perform savings_money_in('0'); exception when others then refused := refused + 1; end;
+  begin perform savings_money_in('1.234'); exception when others then refused := refused + 1; end;
+  begin perform savings_money_in('100', anchor); exception when others then refused := refused + 1; end;
+  select count(*) into after from transactions;
+  insert into _r (line) values (chk('[0043] a third decimal, zero, a sign, empty, text, a date inside the opening balance and the rest are refused',
+    refused, 20));
+  insert into _r (line) values (chk('[0043] ...and a refusal writes nothing', after - before, 0));
+end $$;
+
+-- ── money in to Savings is income to it and nothing else ──
+create temp table _m43b as select
+  (select balance_minor from v_account_balance b join accounts a on a.id = b.account_id
+    where a.role = 'spending')                               as sbi,
+  (select balance_minor from v_account_balance b join accounts a on a.id = b.account_id
+    where a.role = 'savings')                                as sav,
+  (select net_worth_minor from v_net_worth)                  as nw,
+  (select spent_this_week_minor from v_spend_forecast)       as spent,
+  (select expected_minor from v_splitwise_position)          as sw;
+create temp table _m43 as select savings_money_in('250', now(), 'Interest') as id;
+create temp table _m43n as select savings_money_in('1') as id;
+
+insert into _r (line) select chk('[0043] money in raises Savings',
+  (select balance_minor from v_account_balance b join accounts a on a.id = b.account_id
+    where a.role = 'savings') - (select sav from _m43b), 25100);
+insert into _r (line) select chk('[0043] ...and net worth by the same',
+  (select net_worth_minor from v_net_worth) - (select nw from _m43b), 25100);
+insert into _r (line) select chk('[0043] ...the bank, this week''s spend and the Splitwise position do not move',
+  abs((select balance_minor from v_account_balance b join accounts a on a.id = b.account_id
+        where a.role = 'spending') - (select sbi from _m43b))
+  + abs((select spent_this_week_minor from v_spend_forecast) - (select spent from _m43b))
+  + abs((select expected_minor from v_splitwise_position) - (select sw from _m43b)), 0);
+insert into _r (line) select chk('[0043] ...it never counts as spend, and carries its note or ''Money in''',
+  (select count(*) from v_txn_feed f where not f.counts_spend and not f.is_transfer
+     and f.my_share_minor = 0 and f.direction = 'credit' and f.source = 'savings'
+     and ((f.id = (select id from _m43) and f.note = 'Interest')
+       or (f.id = (select id from _m43n) and f.note = 'Money in'))), 2);
+
+-- ── balance_on answers once, for the spending account, at the usual week's rate ──
+insert into _r (line) select chk('[0043] balance_on returns one row with two accounts',
+  (select count(*) from balance_on((now() at time zone 'Asia/Kolkata')::date + 10)), 1);
+insert into _r (line) select chk('[0043] ...its bank is the spending account alone',
+  (select bank_now_minor from balance_on((now() at time zone 'Asia/Kolkata')::date + 10)),
+  (select balance_minor from v_account_balance b join accounts a on a.id = b.account_id
+    where a.role = 'spending'));
+insert into _r (line) select chk('[0043] ...its daily rate is the usual week / 7, rounded',
+  (select avg_daily_minor from balance_on((now() at time zone 'Asia/Kolkata')::date + 10)),
+  (select round(weekly_minor / 7.0) from v_spend_forecast));
+insert into _r (line) select chk('[0043] ...and spending is that rate for each day ahead',
+  (select discretionary_minor - avg_daily_minor * 10
+     from balance_on((now() at time zone 'Asia/Kolkata')::date + 10)), 0);
+
+-- ── Start fresh: the carry stands until one full week has completed ──
+update forecast_settings
+   set starts_on = (select cw from _w43), carry_minor = 123456;
+insert into _r (line) select chk('[0043] reset this Monday: the usual week is the carry',
+  (select weekly_minor from v_spend_forecast), 123456);
+insert into _r (line) select chk('[0043] ...from no complete weeks, flagged as the carry',
+  (select weeks_used + case when uses_carry then 10 else 0 end from v_spend_forecast), 10);
+insert into _r (line) select chk('[0043] ...and this week''s spend is still counted against it',
+  (select spent_this_week_minor from v_spend_forecast),
+  (select spend_minor from v_spend_week w, _w43 where w.week_start = _w43.cw));
+insert into _r (line) select chk('[0043] ...balance_on runs at the carry''s rate',
+  (select avg_daily_minor from balance_on((now() at time zone 'Asia/Kolkata')::date + 3)),
+  round(123456 / 7.0));
+update forecast_settings set starts_on = (select cw - 7 from _w43);
+insert into _r (line) select chk('[0043] a week later: one complete week, and it replaces the carry',
+  (select weekly_minor from v_spend_forecast),
+  (select spend_minor from v_spend_week w, _w43 where w.week_start = _w43.cw - 7));
+insert into _r (line) select chk('[0043] ...no longer flagged as the carry',
+  (select weeks_used + case when uses_carry then 10 else 0 end from v_spend_forecast), 1);
+update forecast_settings set starts_on = (select cw from _w43), carry_minor = null;
+insert into _r (line) select chk('[0043] with no weeks and no carry there is no figure',
+  (select count(*) from v_spend_forecast where weekly_minor is null and left_this_week_minor is null), 1);
+
+-- The table is one row, and starts_on is a Monday.
+do $$
+declare refused int := 0;
+begin
+  begin insert into forecast_settings (id, starts_on) values (false, '2026-08-31');
+  exception when others then refused := refused + 1; end;
+  begin insert into forecast_settings (starts_on) values ('2026-08-31');
+  exception when others then refused := refused + 1; end;
+  begin update forecast_settings set starts_on = '2026-09-01';
+  exception when others then refused := refused + 1; end;
+  begin update forecast_settings set decay = 0;
+  exception when others then refused := refused + 1; end;
+  insert into _r (line) values (chk('[0043] a second row, a Tuesday and a decay of 0 are refused', refused, 4));
+end $$;
+update forecast_settings set starts_on = '2026-08-31', carry_minor = null, decay = 0.70;
+
+-- ── start_fresh_forecast(): the Start fresh button, in one call ──
+create temp table _sf43 as select weekly_minor as weekly from v_spend_forecast;
+create temp table _sf43r as select start_fresh_forecast() as carried;
+insert into _r (line) select chk('[0043] start fresh returns the usual week as it stood',
+  (select carried from _sf43r), (select weekly from _sf43));
+insert into _r (line) select chk('[0043] ...counts from this IST Monday',
+  (select (starts_on = cw)::int from forecast_settings, _w43), 1);
+insert into _r (line) select chk('[0043] ...and carries that figure',
+  (select carry_minor from forecast_settings), (select weekly from _sf43));
+insert into _r (line) select chk('[0043] ...after which the forecast reads the carry',
+  (select weekly_minor from v_spend_forecast), (select weekly from _sf43));
+insert into _r (line) select chk('[0043] ...from no complete weeks, with uses_carry true',
+  (select weeks_used + case when uses_carry then 10 else 0 end from v_spend_forecast), 10);
+insert into _r (line) select chk('[0043] pressing it again the same week carries the same figure',
+  (select start_fresh_forecast()), (select weekly from _sf43));
+-- No complete week since this Monday and no carry: nothing to carry, so it refuses and
+-- leaves the row alone.
+update forecast_settings set carry_minor = null;
+do $$
+declare refused int := 0;
+begin
+  begin perform start_fresh_forecast();
+  exception when others then
+    if sqlerrm like 'There is no usual week to carry%' then refused := 1; end if;
+  end;
+  insert into _r (line) values (chk('[0043] with nothing to carry it is refused, and nothing changes',
+    refused + (select count(*) from forecast_settings
+                where carry_minor is null and starts_on = (select cw from _w43)), 2));
+end $$;
+update forecast_settings set starts_on = '2026-08-31', carry_minor = null, decay = 0.70;
+
+-- ── v_account_balance carries the role, last ──
+insert into _r (line) select chk('[0043] v_account_balance has exactly one row per role: one spending, one savings',
+  (select count(*) * 100 + count(*) filter (where role = 'spending') * 10
+          + count(*) filter (where role = 'savings') from v_account_balance), 211);
+insert into _r (line) select chk('[0043] ...each row''s role is its account''s',
+  (select count(*) from v_account_balance b join accounts a on a.id = b.account_id
+    where b.role = a.role), (select count(*) from accounts));
+insert into _r (line) select chk('[0043] ...appended last, the four columns before it where they were',
+  (select (string_agg(attname, ',' order by attnum) = 'account_id,name,type,balance_minor,role')::int
+     from pg_attribute where attrelid = 'v_account_balance'::regclass and attnum > 0
+      and not attisdropped), 1);
+insert into _r (line) select chk('[0043] ...and it still runs as invoker [FIX-4]',
+  (select count(*) from pg_class where relname = 'v_account_balance'
+     and array_to_string(reloptions, ',') like '%security_invoker=true%'), 1);
+
+-- Security: the views run as the caller [FIX-4], the table is behind RLS, the functions
+-- are the signed-in app's and the service's, and the anonymous key sees nothing.
+insert into _r (line) select chk('[0043] both views run as invoker',
+  (select count(*) from pg_class where relname in ('v_spend_week', 'v_spend_forecast')
+     and array_to_string(reloptions, ',') like '%security_invoker=true%'), 2);
+insert into _r (line) select chk('[0043] forecast_settings has RLS and exactly one policy',
+  (select count(*) from pg_class c where c.relname = 'forecast_settings' and c.relrowsecurity
+     and (select count(*) from pg_policy p where p.polrelid = c.oid) = 1), 1);
+insert into _r (line) select chk('[0043] anon may call none of the four functions; the app and the service may call all',
+  (select count(*) from (values ('transfer_to_savings(text,timestamptz)'),
+                                ('savings_money_in(text,timestamptz,text)'),
+                                ('typed_rupees_to_paise(text)'),
+                                ('start_fresh_forecast()')) f(sig)
+    where not has_function_privilege('anon', f.sig, 'execute')
+      and has_function_privilege('authenticated', f.sig, 'execute')
+      and has_function_privilege('service_role', f.sig, 'execute')), 4);
+do $$
+declare n int;
+begin
+  set local role anon;
+  begin select count(*) into n from v_spend_forecast where weekly_minor is not null;
+  exception when insufficient_privilege then n := 0; end;
+  reset role;
+  insert into _r (line) values (chk('[0043] the anonymous key reads no forecast', n, 0));
+end $$;
+
+-- The app calls the transfer as the signed-in user, under row-level security.
+create temp table _a43 as select balance_minor b from v_account_balance where name = 'Demo bank';
+set local role authenticated;
+select transfer_to_savings('1.00');
+reset role;
+insert into _r (line) select chk('[0043] a transfer works under the app''s role',
+  (select balance_minor from v_account_balance where name = 'Demo bank') - (select b from _a43), -100);
+
+-- The app calls Start fresh the same way: rpc("start_fresh_forecast") as the signed-in user.
+do $$
+declare want bigint; got bigint;
+begin
+  select weekly_minor into want from v_spend_forecast;
+  set local role authenticated;
+  got := start_fresh_forecast();
+  reset role;
+  insert into _r (line) values (chk('[0043] start fresh works under the app''s role',
+    (got - want) + (select count(*) from forecast_settings
+                     where starts_on = (select cw from _w43) and carry_minor = want), 1));
+end $$;
+update forecast_settings set starts_on = '2026-08-31', carry_minor = null, decay = 0.70;
+
+-- ── [0045] Scheduled items repeat ─────────────────────────────────────────────────
+-- A private series, so the live ones are untouched: every 10 days from yesterday.
+insert into planned_series (stem, account_id, amount_minor, step_days, last_on)
+select 'Regression series', id, 12300, 10, (now() at time zone 'Asia/Kolkata')::date - 1
+from accounts where role = 'spending' and is_active;
+create temp table _s45 as select id from planned_series where stem = 'Regression series';
+select extend_planned_series();
+insert into _r (line) select chk('[0045] extending writes every occurrence inside 90 days',
+  (select count(*) from planned_transactions where series_id = (select id from _s45)), 9::bigint);
+insert into _r (line) select chk('[0045] extending again writes nothing', extend_planned_series(), 0);
+delete from planned_transactions where id = (select id from planned_transactions
+  where series_id = (select id from _s45) order by expected_on desc limit 1);
+insert into _r (line) select chk('[0045] a removed upcoming row is not written back',
+  extend_planned_series(), 0);
+update planned_transactions set amount_minor = 45600 where id = (select id from planned_transactions
+  where series_id = (select id from _s45) order by expected_on desc limit 1);
+insert into _r (line) select chk('[0045] the series takes the latest row''s new amount',
+  (select amount_minor from planned_series where id = (select id from _s45)), 45600::bigint);
+update planned_transactions set amount_minor = 99900 where id = (select id from planned_transactions
+  where series_id = (select id from _s45) order by expected_on limit 1);
+insert into _r (line) select chk('[0045] an earlier row''s change leaves the series alone',
+  (select amount_minor from planned_series where id = (select id from _s45)), 45600::bigint);
+do $$
+declare sid uuid := (select id from _s45);
+begin
+  set local role authenticated;
+  perform stop_planned_series(sid);
+  reset role;
+end $$;
+insert into _r (line) select chk('[0045] stopping removes every upcoming row, under the app''s role',
+  (select count(*) from planned_transactions where series_id = (select id from _s45)), 0::bigint);
+insert into _r (line) select chk('[0045] a stopped series writes nothing more', extend_planned_series(), 0);
+insert into _r (line) select chk('[0045] shared rental rows written by a series stay payable on Splitwise',
+  (select count(*) from planned_transactions where name like 'Shared rental%' and not splitwise_payable), 0::bigint);
+
+-- One result set, so every assertion is visible whichever client runs this.
 
 select line from _r order by seq;
 

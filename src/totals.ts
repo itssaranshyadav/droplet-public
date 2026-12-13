@@ -21,7 +21,13 @@ import type { Txn } from "./api";
 // credit nets against spend depends on its parent's commitment links, and a parent
 // older than the fetch window is invisible here but always visible to the database.
 
+// A window of IST dates, both ends inclusive. It was the goal's horizon; with the goal
+// gone [0043] the app passes sinceWindow() -- from when tracking began, open at the
+// far end -- and the tests still pin both ends, because the arithmetic is the same.
 export type Horizon = { start_date: string; target_date: string };
+
+export const sinceWindow = (since: string): Horizon =>
+  ({ start_date: since, target_date: "9999-12-31" });
 
 const inHorizon = (t: Txn, h: Horizon) => {
   const d = istDate(t.occurred_at);

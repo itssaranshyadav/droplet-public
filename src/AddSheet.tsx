@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { logTransaction } from "./api";
 import { SETTLE, SETTLE_PAID, settlementPaid, settlementReceived } from "./settle";
-import { dmy, istDate } from "./money";
+import { dmy, istDate, twoDecimals } from "./money";
 import { Effects, catColor, type Effect } from "./Bits";
 import Sheet from "./Sheet";
 
@@ -46,7 +46,7 @@ const istToday = () => istDate(new Date().toISOString());
 /* Backdating.
    ──────────────────────────────────────────────────────────────────────────
    The date that matters is the day you ATE, not the day the bill reached
-   Splitwise -- the allowance buckets by the IST date of occurred_at, so this is
+   Splitwise -- the week is decided by the IST date of occurred_at, so this is
    what puts a friend-paid dinner in the week it belongs to rather than the week
    you found out about it. Often days apart.
 
@@ -93,9 +93,9 @@ export default function AddSheet({ onClose, onSaved }: {
 
   const amountNum = Number(amount);
   const shareNum = Number(share);
-  const amountOk = amount.trim() !== "" && Number.isFinite(amountNum) && amountNum > 0;
+  const amountOk = twoDecimals(amount) && Number.isFinite(amountNum) && amountNum > 0;
   const shareOk = !split || payer === "them"
-    || (share.trim() !== "" && Number.isFinite(shareNum) && shareNum >= 0 && shareNum <= amountNum);
+    || (twoDecimals(share) && Number.isFinite(shareNum) && shareNum >= 0 && shareNum <= amountNum);
   const canSave = amountOk && shareOk && !busy;
 
   async function submit(e: FormEvent) {
@@ -124,9 +124,7 @@ export default function AddSheet({ onClose, onSaved }: {
 
   return (
     <Sheet title="Add expense" onClose={onClose}
-           subtitle={payer === "them"
-             ? "Enter your share, not the whole bill"
-             : "Anything the Shortcut can't say"}>
+           subtitle={payer === "them" ? "Your share, not the whole bill" : undefined}>
       <form onSubmit={submit}>
         <label className="label" htmlFor="amt">
           {payer === "them" ? "Your share, rupees" : "Amount, rupees"}
@@ -207,7 +205,7 @@ function expenseEffects(payer: Payer, split: boolean, share: number | null): Eff
     // you now owe it to them [0012].
     return [
       { k: "Bank balance", v: "No change" },
-      { k: "This week's allowance", v: "Falls by your share" },
+      { k: "This week's spending", v: "Rises by your share" },
       { k: "What you're owed", v: "Falls by your share" },
     ];
   }
@@ -218,19 +216,19 @@ function expenseEffects(payer: Payer, split: boolean, share: number | null): Eff
     if (share === 0) {
       return [
         { k: "Bank balance", v: "Falls by the full amount" },
-        { k: "This week's allowance", v: "No change" },
+        { k: "This week's spending", v: "No change" },
         { k: "What you're owed", v: "Rises by the full amount" },
       ];
     }
     return [
       { k: "Bank balance", v: "Falls by the full amount" },
-      { k: "This week's allowance", v: "Falls by your share" },
+      { k: "This week's spending", v: "Rises by your share" },
       { k: "What you're owed", v: "Rises by the rest" },
     ];
   }
   return [
     { k: "Bank balance", v: "Falls" },
-    { k: "This week's allowance", v: "Falls" },
+    { k: "This week's spending", v: "Rises" },
     { k: "What you're owed", v: "No change" },
   ];
 }
@@ -240,9 +238,9 @@ function expenseEffects(payer: Payer, split: boolean, share: number | null): Eff
      Settle     credit   bank rises, what you're owed falls
      Money in   credit   bank rises, and nothing else moves
 
-   Neither touches the allowance. A settlement received is a credit with no
+   Neither counts toward a week. A settlement received is a credit with no
    `refund_of`, which v_txn_feed already excludes from spend [FIX-9] -- a refund
-   would hand the allowance charge back, and you ate your share.
+   would take the spend back off the week, and you ate your share.
 
    The second exists because v_splitwise_position used to take EVERY credit as a
    settlement [0015]. A stipend entered by hand would have knocked its own value
@@ -324,8 +322,7 @@ export function SettleSheet({ onClose, onSaved }: {
   }
 
   return (
-    <Sheet title="Settle up" onClose={onClose}
-           subtitle="Squaring a debt, either way — never spending">
+    <Sheet title="Settle up" onClose={onClose}>
       <form onSubmit={submit}>
         <div className="segmented" role="group" aria-label="What happened">
           <button type="button" className={dir === "in" ? "on" : ""}

@@ -1,1453 +1,1222 @@
-/* Droplet — "Open"
+/* Droplet — "Mela"
    ────────────────────────────────────────────────────────────────────────────
-   One cascade, written once. Everything here is declared exactly once; if a rule
-   is wrong, change the rule rather than appending a correction block after it.
+   One cascade, written once. If a rule is wrong, change the rule rather than
+   appending a correction block after it.
 
-   Open is flat. Sections sit directly on the page, separated by type and hairlines,
-   not by cards; forms and content are opaque. The only translucent surfaces are the
-   floating chrome -- the tab bar and the condensed title bar -- which is the one
-   place content actually passes underneath something.
+   Bold and colourful, by request: solid blocks of colour, a thick aubergine
+   outline round everything you can touch, and a hard offset shadow that the
+   control sinks into when pressed -- an arcade button, not a web link. Type is
+   Baloo 2 (chunky, rounded) for anything that should feel like a score, Mukta for
+   everything else. Both are Ek Type (Mumbai), both carry ₹, both ship in the
+   bundle through @fontsource.
 
-   Appearance follows the system (prefers-color-scheme). There is no picker.
+   Colour does two different jobs and they are kept apart:
 
-   What has not changed, and must not:
+     Direction  --out (mirchi) is money leaving, --good (holi green) is money
+                arriving. Nothing else may be red or green, so that those two
+                still mean something on a screen full of colour.
+     Play       sky blue, pink, blue, orange, purple. Personality, never meaning.
 
-     Direction is colour. Money leaving is --out, money arriving is --good, and a
-     figure with no direction stays in --ink. Over budget is not an alarm: the
-     verdict sentence is --warn, never red, because the maths absorbs an overspent
-     week [invariant 8].
+   The one exception is the week block on Today, whose colour IS the state of the
+   week: green with plenty left, sky blue past half, orange nearly gone, red over.
 
-     Committed spend has no category hue at all. --c-fixed is the only colour a
-     committed row may take, and catColor()'s second argument comes from the link
-     columns, never from the category name [invariants 2 and 4].
-
-     Two text greys only. --ink-2 carries every piece of secondary text; --mark is
-     barred from carrying words. scripts/a11y.mjs asserts the contrast.
-
-   Type is in rem so a larger root size reflows the page. The dial and the charts are
-   fixed geometry and size their own text in px on purpose: a figure that grows past
-   the arc it sits inside is worse than one that does not grow.
+   Still true from every earlier palette: committed spend has no category hue
+   [invariants 2 and 4]; two text tones only (--ink, --ink-2); type is in rem and
+   the two figures that cannot wrap are capped against the viewport.
    ──────────────────────────────────────────────────────────────────────────── */
 
+@import "@fontsource-variable/baloo-2/wght.css";
+@import "@fontsource/mukta/400.css";
+@import "@fontsource/mukta/500.css";
+@import "@fontsource/mukta/600.css";
+
+/* ── tokens ─────────────────────────────────────────────────────────────── */
+
 :root {
-  --bg: #ffffff;
-  --panel: #f3f3f6;
-  --raised: #ffffff;
-  --ink: #171719;
-  --ink-2: #646469;
-  --line: #dedee2;
-  --track: #e9e9ed;
-  --mark: #c7c7cc;
+  color-scheme: light;
 
-  --accent: #0063d9;
-  --on-accent: #ffffff;
+  --ground: #ffffff;
+  --surface: #ffffff;
+  --field: #f4f0fb;
+  --track: #ebe5f7;
+  --ink: #1e1433;        /* aubergine: outlines, shadows and text */
+  --ink-2: #5a4f70;
+  --edge: #1e1433;
+  --shadow-color: var(--edge);
+  --on-dark: #ffffff;
 
-  /* Direction of travel. Out spends, in receives. */
-  --out: #a52043;
-  --good: #187048;
-  --overspend: var(--out);
+  /* Play. Never a direction. */
+  --sky: #83d7ff;
+  --pink: #ff5c93;       /* gulal */
+  --blue: #3a5bf0;       /* neel */
+  --orange: #ff8a1f;     /* kesar */
+  --purple: #7c4deb;     /* jamun */
+
+  /* Direction. Nothing else is red or green. */
+  --out: #d7263d;        /* mirchi: money leaving, as a fill */
+  --rose: #ff8f9c;       /* soft mirchi: commitments, never the hero */
+  --out-text: #d7263d;   /* the same, as text -- lighter in dark, where the fill fails */
+  --good: #0f7a49;       /* text-weight green on white */
+  --good-block: #22c76f; /* holi: a block of money arriving */
   --error: var(--out);
-  --on-out: #ffffff;
+  --warn-text: #9a5200;
 
-  /* "Ease off", as a word. */
-  --warn-text: #865000;
+  --line: 2.5px;
+  --lift: 4px;
+  --shadow: var(--lift) var(--lift) 0 var(--shadow-color);
+  --scrim: rgba(30, 20, 51, 0.45);
+  --glass: rgba(255, 255, 255, 0.9);
+  --glass-band: rgba(255, 255, 255, 0.55);
+  --glass-blur: saturate(160%) blur(18px);
+  --focus: 0 0 0 3px var(--ground), 0 0 0 6px var(--blue);
+  --link: #3a5bf0;       /* blue as text; neel itself fails on the dark ground */
 
-  /* Floating chrome only. */
-  --glass: rgba(244, 244, 246, 0.92);
-  --glass-blur: saturate(150%) blur(18px);
-  --scrim: rgba(0, 0, 0, 0.32);
-  --shadow: rgba(0, 0, 0, 0.08);
-  --sheet-shadow: 0 -8px 32px rgba(0, 0, 0, 0.14);
-  --grid: rgba(23, 23, 25, 0.1);
+  /* Category hues -- discretionary spend only. */
+  --c-food: #ff8a1f;
+  --c-groceries: #22a85f;
+  --c-commute: #3a5bf0;
+  --c-travel: #7c4deb;
+  --c-shopping: #ff5c93;
+  --c-health: #e0435a;
+  --c-misc: #8a7fa3;
+  --c-fixed: #a39bb5;
 
-  /* Category hues. Only discretionary categories take one [invariant 2]. */
-  --c-food: #c2410c;
-  --c-groceries: #15803d;
-  --c-commute: #0e7490;
-  --c-travel: #6d28d9;
-  --c-shopping: #be185d;
-  --c-health: #be123c;
-  --c-misc: #475569;
-  --c-fixed: #76767c;
+  --display: "Baloo 2 Variable", "Baloo 2", ui-rounded, system-ui, sans-serif;
+  --text: "Mukta", system-ui, -apple-system, sans-serif;
 
-  --r-ctl: 12px;
-  --gutter: 22px;
-  /* How far the tab bar floats above the bottom edge: just clear of the home indicator, which
-     sits inside the safe-area inset, rather than above the whole inset. */
-  --tab-gap: calc(env(safe-area-inset-bottom, 0px) * 0.3 + 6px);
+  --r-block: 22px;
+  --r-ctl: 16px;
+  --gutter: 20px;
+  --page-width: 35rem;
+
+  /* A press sinks into the shadow fast and springs back out. */
+  --press-in: 70ms cubic-bezier(0.2, 0, 0, 1);
+  --press-out: 280ms cubic-bezier(0.34, 1.7, 0.64, 1);
+
+  /* The tab bar hugs the screen like Slack's, the same 18px from the sides and the
+     bottom, so its pill ends sit concentric with the phone's rounded display corners.
+     At 6px the corners of the screen cut into the pill [8 Nov 2026]. */
+  --tab-side: 18px;
+  --tab-bottom: 18px;
+  --tab-h: 64px;
   --nav-h: 44px;
-
-  color-scheme: light dark;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #000000;
-    --panel: #1c1c1e;
-    --raised: #2c2c2e;
-    --ink: #f5f5f7;
-    --ink-2: #ababaf;
-    --line: #39393c;
-    --track: #303033;
-    --mark: #48484a;
+/* Dark is pure black, by request [7 Nov 2026]: the page, every surface and every
+   well. Near-white outlines define the edges and grey hard shadows give controls
+   depth. Rims inside a colour fill stay aubergine; see .hp and .wchip.
+   Keyed on <html data-theme>, which src/theme.ts resolves from the choice in the
+   Account sheet -- System, Light or Dark [8 Nov 2026] -- not on the media query. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ground: #000000;
+  --surface: #000000;
+  --field: #000000;
+  --track: #2b2b2b;
+  --ink: #f7f2ff;
+  --ink-2: #c3b8dc;
+  --edge: #f7f2ff;
+  --shadow-color: #9b9b9b;
 
-    --accent: #72b2ff;
-    --on-accent: #061e3a;
+  --good: #4fe08f;
+  --out-text: #ff7a8c;
+  --link: #9db0ff;
+  --warn-text: #ffc66b;
+  --scrim: rgba(0, 0, 0, 0.6);
+  --glass: rgba(0, 0, 0, 0.88);
+  --glass-band: rgba(0, 0, 0, 0.55);
+  --focus: 0 0 0 3px var(--ground), 0 0 0 6px var(--sky);
 
-    --out: #ff8fa6;
-    --good: #77cf9a;
-    --on-out: #231116;
-
-    --warn-text: #e9b766;
-
-    --glass: rgba(36, 36, 39, 0.9);
-    --scrim: rgba(0, 0, 0, 0.6);
-    --shadow: rgba(0, 0, 0, 0.4);
-    --sheet-shadow: 0 -8px 32px rgba(0, 0, 0, 0.7);
-    --grid: rgba(245, 245, 247, 0.12);
-
-    --c-food: #fb923c;
-    --c-groceries: #4ade80;
-    --c-commute: #22d3ee;
-    --c-travel: #a78bfa;
-    --c-shopping: #f472b6;
-    --c-health: #fb7185;
-    --c-misc: #a1a1aa;
-    --c-fixed: #98989d;
-  }
+  --c-misc: #a89dc4;
+  --c-fixed: #6f6590;
 }
 
-@media (max-width: 380px) {
-  :root { --gutter: 16px; }
-}
+/* ── base ───────────────────────────────────────────────────────────────── */
 
-* { box-sizing: border-box; }
+*, *::before, *::after { box-sizing: border-box; }
 
-html, body { height: 100%; }
+html { -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
+html, body, #root { height: 100%; }
 
 body {
   margin: 0;
-  background: var(--bg);
+  background: var(--ground);
   color: var(--ink);
-  /* The system stack, so an iPhone gets its own typography. */
-  font: 1rem/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  letter-spacing: -0.2px;
+  font-family: var(--text);
+  font-size: 1rem;
+  line-height: 1.45;
   -webkit-font-smoothing: antialiased;
-  -webkit-text-size-adjust: 100%;
-  text-size-adjust: 100%;
-  -webkit-tap-highlight-color: transparent;
-  -webkit-touch-callout: none;
 }
 
 h1, h2, h3, p { margin: 0; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { background: none; border: 0; padding: 0; cursor: pointer; touch-action: manipulation; }
+button:disabled { cursor: default; opacity: 0.5; }
+:focus-visible { outline: none; box-shadow: var(--focus); border-radius: 12px; }
+svg { display: block; }
 
-/* Digits hold their width wherever they form a column. */
 .num { font-variant-numeric: tabular-nums; }
+.out { color: var(--out-text); }
+.in { color: var(--good); }
+.muted { color: var(--ink-2); }
+.err { color: var(--error); }
 
-button { font: inherit; color: inherit; letter-spacing: inherit; }
-
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: 6px;
+.sr-only {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap;
 }
 
-/* Press feedback, down fast and back slower [17 Sep 2026]. There is no tap-highlight
-   (it flashes grey and arrives late), so without this a button does nothing between
-   the finger landing and the sheet opening, which reads as lag even when the sheet is
-   instant. Opacity only: it composites, so it costs no layout and no repaint. And
-   touch-action: manipulation drops the double-tap-zoom wait Safari otherwise holds
-   before dispatching a click. */
-button, .scrim {
-  touch-action: manipulation;
-  -webkit-user-select: none;
-  user-select: none;
-  transition: opacity 190ms cubic-bezier(0.22, 1, 0.36, 1),
-              background-color 190ms cubic-bezier(0.22, 1, 0.36, 1);
+/* Only keyboard and screen-reader users need this; invisible until focused. The
+   wallet's hidden door uses it. */
+.sr-door {
+  position: absolute;
+  left: var(--gutter);
+  top: 0;
+  z-index: 3;
+  opacity: 0;
+  pointer-events: none;
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: var(--sky);
+  color: #1e1433;
+  font-weight: 600;
+  border: var(--line) solid var(--edge);
 }
-button:active {
-  opacity: 0.65;
-  transition-duration: 90ms;
-  transition-timing-function: cubic-bezier(0.4, 0, 1, 1);
+.sr-door:focus-visible { opacity: 1; pointer-events: auto; }
+
+/* ── the block ──────────────────────────────────────────────────────────── */
+
+/* Every solid, touchable or tile-like thing: outlined and lifted off the page. */
+.blk {
+  border: var(--line) solid var(--edge);
+  border-radius: var(--r-block);
+  box-shadow: var(--shadow);
 }
-button:disabled { cursor: default; }
 
-/* ── shell ───────────────────────────────────────────────────────────────── */
+/* Anything that presses sinks into its own shadow. Down fast, back with a bounce. */
+.press {
+  transition: transform var(--press-out), box-shadow var(--press-out);
+}
+.press:active:not(:disabled) {
+  transform: translate(var(--lift), var(--lift));
+  box-shadow: 0 0 0 var(--shadow-color);
+  transition: transform var(--press-in), box-shadow var(--press-in);
+}
 
-.app { height: 100%; overflow: hidden; }
+/* Fills for blocks. Dark text on the light hues, white on the deep ones. */
+.f-sky { background: var(--sky); color: #1e1433; }
+.f-orange { background: var(--orange); color: #1e1433; }
+.f-blue { background: var(--blue); color: #ffffff; }
+.f-out { background: var(--out); color: #ffffff; }
+.f-good { background: var(--good-block); color: #1e1433; }
+/* A softer mirchi: money committed to leave, quieter than Add expense [8 Nov 2026]. */
+.f-rose { background: var(--rose); color: #1e1433; }
+.f-plain { background: var(--surface); color: var(--ink); }
 
-/* The scroll container, not the document. A fixed scroller keeps the tab bar and the
-   nav bar out of the scrolling flow and lets overscroll-behavior stop the rubber-band
-   chaining that makes a standalone PWA feel like a web page. The bottom padding is
-   the tab bar's height plus its gap plus air, so the last row is never covered. */
+/* ── shell ──────────────────────────────────────────────────────────────── */
+
+.app { height: 100%; }
+
 .scroller {
   position: fixed;
   inset: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain;
-  padding-bottom: calc(61px + var(--tab-gap) + 24px);
+  -webkit-overflow-scrolling: touch;
 }
 
+/* The top clears iOS 26's edge blur, which softens the top of the page under the
+   status bar: at 14px the large title's upper half sat inside it [8 Nov 2026]. */
 .page {
-  width: 100%;
-  max-width: 30rem;
+  position: relative;
+  max-width: var(--page-width);
   margin: 0 auto;
-  padding: 0 var(--gutter) 24px;
+  padding:
+    calc(env(safe-area-inset-top) + 30px)
+    var(--gutter)
+    calc(var(--tab-h) + var(--tab-bottom) + 44px);
 }
-
-/* ── nav bar ─────────────────────────────────────────────────────────────── */
-
-/* The large title stays in the flow and a compact one fades in once it has scrolled
-   away. Translucent, because content passes under it. `opacity: 0` alone does not stop
-   a backdrop-filter -- WebKit keeps sampling a fully transparent element -- so the bar
-   is also visibility: hidden, with the transition arranged so the fade still plays. */
-.navbar {
-  position: fixed;
-  top: 0; left: 0; right: 0;
-  z-index: 20;
-  padding-top: env(safe-area-inset-top);
-  background: var(--glass);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  border-bottom: 1px solid transparent;
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transition: opacity 0.18s ease-out, visibility 0s linear 0.18s;
-}
-.navbar.on {
-  opacity: 1;
-  visibility: visible;
-  border-bottom-color: var(--line);
-  transition: opacity 0.18s ease-out, visibility 0s linear 0s;
-}
-.navbar .inner {
-  max-width: 30rem;
-  margin: 0 auto;
-  padding: 11px var(--gutter);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: var(--nav-h);
-}
-.navbar h2 { font-size: 1.0625rem; font-weight: 600; letter-spacing: -0.2px; }
 
 .header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: calc(env(safe-area-inset-top) + 22px) 0 13px;
+  min-height: 56px;
+  margin-bottom: 14px;
 }
 .title {
-  font-size: 1.5625rem;
-  font-weight: 700;
-  letter-spacing: -0.9px;
-  line-height: 1.15;
-  min-width: 0;
+  font-family: var(--display);
+  font-weight: 800;
+  /* Capped against the screen: at 200% text on a 320px phone the uncapped title
+     pushed the avatar off the edge and the page scrolled sideways. */
+  font-size: min(2.375rem, 11vw);
+  line-height: 1;
+  letter-spacing: -0.015em;
 }
-@media (max-width: 380px) {
-  .title { font-size: 1.375rem; }
-}
+.subtitle { color: var(--ink-2); font-weight: 500; margin-top: 4px; }
 
 .avatar {
   flex: none;
-  width: 44px; height: 44px;
-  padding: 0;
-  border: 0;
+  width: 46px;
+  height: 46px;
   border-radius: 50%;
-  background: var(--panel);
-  color: var(--ink);
   display: grid;
   place-items: center;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  cursor: pointer;
+  font-family: var(--display);
+  font-weight: 700;
+  background: var(--sky);
+  color: #1e1433;
+  border: var(--line) solid var(--edge);
 }
 
-/* ── tab bar ─────────────────────────────────────────────────────────────── */
-
-/* A floating pill, not a bar. It sits above the home indicator rather than under it,
-   and the scroller's bottom padding keeps it clear of the last row. Glass, because
-   this is the one control that content scrolls beneath. The two tabs count themselves
-   from --tab-count so a third cannot leave a dead column behind. */
-.tabbar {
+/* Condensed title once the large one has gone. Glass, because content passes
+   under it; visibility as well as opacity so WebKit stops sampling the backdrop. */
+.navbar {
   position: fixed;
-  left: 0; right: 0;
-  bottom: var(--tab-gap);
   z-index: 20;
-  width: calc(100% - 2 * var(--gutter));
-  max-width: calc(30rem - 2 * var(--gutter));
-  margin: 0 auto;
-  display: grid;
-  grid-template-columns: repeat(var(--tab-count, 2), 1fr);
-  gap: 4px;
-  padding: 5px;
-  border-radius: 35px;
+  top: 0; left: 0; right: 0;
+  padding-top: env(safe-area-inset-top);
   background: var(--glass);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--line);
-  box-shadow: 0 3px 13px var(--shadow);
-  transition: transform 0.26s cubic-bezier(0.32, 0.72, 0, 1), visibility 0s linear 0s;
-}
-/* Scrolling down hides it: it slides below the bottom edge, and once it has gone it is also
-   visibility: hidden, so it leaves the tab order and the accessibility tree and stops sampling
-   the backdrop for its blur (see .navbar). The delay on visibility lets the slide play first. */
-.tabbar.away {
-  transform: translateY(calc(100% + var(--tab-gap) + 16px));
+  border-bottom: var(--line) solid var(--edge);
+  opacity: 0;
   visibility: hidden;
+  transition: opacity 0.18s, visibility 0s linear 0.18s;
+}
+.navbar.on { opacity: 1; visibility: visible; transition: opacity 0.18s; }
+.navbar .inner { height: var(--nav-h); display: grid; place-items: center; }
+.navbar h2 { font-family: var(--display); font-weight: 700; font-size: 1.125rem; }
+
+/* Floating tab bar, leaves on scroll down (useHideOnScroll). */
+.tabbar {
+  position: fixed;
+  z-index: 20;
+  left: 50%;
+  bottom: var(--tab-bottom);
+  transform: translateX(-50%);
+  display: grid;
+  grid-template-columns: repeat(var(--tab-count, 2), 1fr);
+  gap: 6px;
+  width: calc(min(100%, var(--page-width)) - 2 * var(--tab-side));
+  height: var(--tab-h);
+  padding: calc(6px + var(--line));
+  border-radius: 999px;
+  transition: transform 0.28s cubic-bezier(0.2, 0, 0, 1), visibility 0s;
+}
+/* A frosted band behind the bar, the full width of the screen, so the pill stands
+   apart from whatever scrolls under it. It fades out upward rather than ending in a
+   line, and leaves with the bar (visibility, so WebKit stops sampling). */
+.tabbar::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  left: calc(-1 * var(--tab-side));
+  right: calc(-1 * var(--tab-side));
+  bottom: calc(-1 * var(--tab-bottom));
+  top: -36px;
+  background: var(--glass-band);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  -webkit-mask-image: linear-gradient(to top, #000 55%, transparent);
+  mask-image: linear-gradient(to top, #000 55%, transparent);
   pointer-events: none;
-  transition: transform 0.26s cubic-bezier(0.32, 0.72, 0, 1), visibility 0s linear 0.26s;
+}
+/* The pill itself. On its own layer because a stacking context paints its own
+   background and border BEFORE its negative-z children, so the band above would
+   frost over them; ::after comes later in paint order than ::before. */
+.tabbar::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--surface);
+  border: var(--line) solid var(--edge);
+}
+.tabbar.away {
+  transform: translate(-50%, calc(100% + 40px));
+  visibility: hidden;
+  transition: transform 0.28s cubic-bezier(0.2, 0, 0, 1), visibility 0s linear 0.28s;
 }
 .tabitem {
-  appearance: none;
-  border: 0;
-  background: none;
-  color: var(--ink-2);
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 9px;
-  min-height: 49px;
-  min-width: 0;
-  padding: 0 8px;
-  border-radius: 29px;
-  /* A tab label does not need to keep growing with the text setting past about 150%, and
-     at 200% on a 320px phone two of them no longer fit the pill. */
-  font-size: min(0.875rem, 17px);
+  gap: 6px;
+  border-radius: 999px;
+  color: var(--ink-2);
   font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
+  transition: background-color 0.18s, color 0.18s;
 }
 .tabitem svg {
-  flex: none;
-  width: 20px; height: 20px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.8;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.tabitem svg .fill { fill: currentColor; stroke: none; }
-/* In the light theme --raised is the page colour, so the selected tab also carries its
-   own edge to read as selected at all. */
-.tabitem.on { background: var(--raised); color: var(--accent); box-shadow: 0 0 0 1px var(--line); }
-
-/* ── pull to refresh ─────────────────────────────────────────────────────── */
-
-.ptr {
-  position: absolute;
-  top: calc(env(safe-area-inset-top) + 6px);
-  left: 0; right: 0;
-  display: grid;
-  place-items: center;
-  pointer-events: none;
-  z-index: 5;
-}
-.ptr i {
-  display: block;
   width: 22px; height: 22px;
-  border-radius: 50%;
-  border: 2px solid var(--mark);
-  border-top-color: var(--accent);
+  fill: none; stroke: currentColor; stroke-width: 2.2;
+  stroke-linecap: round; stroke-linejoin: round;
 }
-.ptr.spin i { animation: spin 0.7s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
+.tabitem.on { background: var(--sky); color: #1e1433; }
 
-/* ── section heads ───────────────────────────────────────────────────────── */
+/* ── section heads ──────────────────────────────────────────────────────── */
 
 .sechead {
   display: flex;
-  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 2px 10px;
-  margin: 19px 0 10px;
+  gap: 12px;
+  margin: 34px 0 14px;
 }
-.sechead h2 {
-  font-size: 1.25rem;
-  line-height: 1.2;
-  font-weight: 650;
-  letter-spacing: -0.5px;
+.sechead h2 { font-family: var(--display); font-weight: 800; font-size: 1.5rem; line-height: 1.1; }
+.sechead .aside { color: var(--ink-2); font-size: 0.9375rem; }
+button.aside { color: var(--link); font-weight: 600; min-height: 44px; }
+
+/* A reading, not a control: outlined, no shadow. The shadow is kept for things you
+   press, so a chart in a card never looks like it wants a tap as a whole. */
+.card {
+  padding: 16px;
+  border: var(--line) solid var(--edge);
+  border-radius: var(--r-block);
+  background: var(--surface);
 }
-/* Right-hand text is quiet by default. Only something that actually navigates takes the
-   accent, so the accent never promises a tap that does not exist. */
-.sechead .aside {
-  font-size: 0.8125rem;
-  line-height: 1.4;
-  color: var(--ink-2);
-  text-align: right;
-  white-space: nowrap;
-  margin-left: auto;
-}
-.sechead button.aside {
-  appearance: none; border: 0; background: none;
-  color: var(--accent); font-weight: 500;
-  cursor: pointer;
-  /* 44x44 is the floor scripts/a11y.mjs asserts. The padding buys the target and the
-     matching negative margin gives it back to the layout. */
-  display: inline-flex; align-items: center; justify-content: flex-end;
-  min-width: 44px; min-height: 44px;
-  padding: 12px 2px 12px 14px;
-  margin: -12px -2px -12px 0;
-}
+.card.flush { padding: 0; border: 0; background: none; }
 
-/* ── sections ────────────────────────────────────────────────────────────── */
+/* ── Today: the week block ──────────────────────────────────────────────── */
 
-/* Flat. A card is just a section now: no fill, no edge, no shadow. Where a section
-   needs a rule above it, it asks for one (.todayweek). */
-.card { background: none; border: 0; padding: 0; border-radius: 0; box-shadow: none; }
-.card + .card { margin-top: 14px; }
-.todayweek { border-top: 1px solid var(--line); padding-top: 13px; }
-
-.lede { font-size: 1.0625rem; line-height: 1.5; letter-spacing: -0.4px; margin: 0 0 16px; }
-.lede:last-child { margin-bottom: 0; }
-.lede b { font-weight: 600; }
-.lede b.up { color: var(--warn-text); }
-.lede b.ok { color: var(--accent); }
-
-.sub {
-  font-size: 0.8125rem;
-  line-height: 1.45;
-  color: var(--ink-2);
-  margin: 10px 0 0;
-}
-.sub b { color: var(--ink); font-weight: 600; }
-.foot { font-size: 0.8125rem; line-height: 1.6; color: var(--ink-2); margin: 16px 0 0; }
-
-/* ── dial ────────────────────────────────────────────────────────────────── */
-
-/* The approved thick gauge. The arc and its track both use a 16-unit stroke with round
-   caps in a 330 x 215 viewBox, so the stroke scales with the dial and always reads as
-   the same proportion of it. The path's ends sit near the bottom of the viewBox and its
-   crown pokes just above the top, hence overflow: visible and the extra margin.
-
-   The figure is fixed geometry. It is sized off the dial's own width (cqw) rather than
-   the root font size, and in px: a figure that grew with the text setting would reach
-   the arc's inner edge, which is the original bug this block was written to avoid. */
-.dial {
-  position: relative;
-  width: 100%;
-  max-width: 300px;
-  margin: 14px auto 0;
-  aspect-ratio: 330 / 215;
-  container-type: inline-size;
-}
-.dial svg { display: block; width: 100%; height: 100%; overflow: visible; }
-.dial path { fill: none; stroke-width: 16; stroke-linecap: round; }
-.dial .track { stroke: var(--track); }
-/* A state, not a series: green while the day is under, red once it is over. */
-.dial .fill {
-  stroke: var(--good);
-  transition: stroke-dasharray 0.4s ease-out;
-}
-.dial.over .fill { stroke: var(--overspend); }
-
-/* Centred on the arc's own centre (y = 131 of 215), not on the box. */
-.dialmid {
-  position: absolute;
-  left: 0; right: 0;
-  top: 61%;
-  transform: translateY(-50%);
-  text-align: center;
-  pointer-events: none;
-}
-.dialfig {
-  display: block;
-  font-size: 44px;
-  font-size: clamp(36px, 16cqw, 48px);
-  font-weight: 600;
-  letter-spacing: -0.05em;
-  line-height: 1.08;
+/* The whole hero is one block whose colour is the state of the week. Inside: the
+   figure, as big as the width allows, and the health bar under it. */
+.weekblock { padding: 20px 20px 18px; }
+.weekblock .wlab { font-weight: 600; font-size: 1.0625rem; }
+.weekblock .wfig {
+  font-family: var(--display);
+  font-weight: 800;
+  /* Capped against the viewport: a nowrap figure that outgrows the block at a
+     large text setting would otherwise lose digits inside the overflow clip. */
+  font-size: min(4.25rem, 17vw);
+  line-height: 0.95;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  margin: 6px 0 14px;
 }
-.diallabel { display: block; font-size: 17px; color: var(--ink-2); margin-top: 6px; }
+.weekblock .wnote { font-weight: 500; margin-top: 12px; }
 
-.dialfoot {
-  text-align: center;
-  font-size: 0.9375rem;
-  line-height: 1.45;
-  color: var(--ink-2);
-  margin: 0 0 12px;
+/* Seven segments, one per day's share of a usual week. Filled segments are what is
+   left; the partial one is cut where the money runs out. */
+.hp {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+  height: 26px;
+  padding: 4px;
+  border-radius: 12px;
+  background: rgba(30, 20, 51, 0.18);
+  border: var(--line) solid #1e1433;   /* inside a fill: aubergine in both themes */
 }
-.dialfoot b { color: var(--ink); font-weight: 600; white-space: nowrap; }
-
-.verdict {
-  font-size: 0.9375rem;
-  line-height: 1.5;
-  color: var(--ink-2);
-  margin: 0 0 17px;
+.hp i {
+  position: relative;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.35);
+  overflow: hidden;
 }
-.verdict b { font-weight: 600; color: var(--ink); }
-.verdict b.up { color: var(--warn-text); }
+.hp i b {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: #ffffff;
+  border-radius: 5px;
+  transform-origin: left;
+  animation: fill 520ms cubic-bezier(0.34, 1.4, 0.64, 1) both;
+}
+.hp i:nth-child(2) b { animation-delay: 40ms; }
+.hp i:nth-child(3) b { animation-delay: 80ms; }
+.hp i:nth-child(4) b { animation-delay: 120ms; }
+.hp i:nth-child(5) b { animation-delay: 160ms; }
+.hp i:nth-child(6) b { animation-delay: 200ms; }
+.hp i:nth-child(7) b { animation-delay: 240ms; }
+@keyframes fill { from { transform: scaleX(0); } }
 
-/* ── week strip ──────────────────────────────────────────────────────────── */
+/* On the light fills the segments are aubergine, not white. */
+.f-sky .hp i b, .f-good .hp i b, .f-orange .hp i b { background: #1e1433; }
+.f-sky .hp i, .f-good .hp i, .f-orange .hp i { background: rgba(30, 20, 51, 0.16); }
+.f-sky .hp, .f-good .hp, .f-orange .hp { background: rgba(255, 255, 255, 0.35); }
 
+/* ── Today: the days ────────────────────────────────────────────────────── */
+
+/* Seven day buttons. Bars are what each day spent; each dashed line is that day's
+   limit. A day past its line is red. */
 .weekstrip {
   display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
-  gap: 2px;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 18px;
 }
 .wday {
-  appearance: none;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-  padding: 9px 3px 7px;
-  background: none;
-  border: 0;
-  border-radius: 12px;
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
+  display: grid;
+  grid-template-rows: 70px auto;
+  gap: 6px;
+  justify-items: center;
+  min-height: 44px;
+  border-radius: 14px;
 }
-/* The panel tone alone is a 1.1:1 step in the light theme, so the selected day also carries
-   a hairline in the secondary ink. */
-.wday.sel { background: var(--panel); box-shadow: inset 0 0 0 1px var(--ink-2); }
 .wwell {
   position: relative;
-  display: flex;
-  align-items: flex-end;
-  width: 19px;
-  height: 62px;
-  background: var(--track);
-  border-radius: 6px;
+  width: 100%;
+  max-width: 40px;
+  height: 70px;
+  border-radius: 12px;
+  background: var(--field);
+  border: var(--line) solid var(--edge);
+  overflow: hidden;
 }
-.wbar { width: 100%; background: var(--accent); border-radius: 6px; }
-.wbar.over { background: var(--overspend); }
-/* That day's own allowance. Absolutely positioned, so it paints above the bar and an
-   over-day stays legible as "the bar passed the line". It overhangs the well on both
-   sides, which is why the well does not clip. */
-.wmark {
+.wbar {
   position: absolute;
-  left: -4px; right: -4px;
+  left: 0; right: 0; bottom: 0;
+  background: var(--blue);
+  border-top: var(--line) solid var(--edge);
+}
+.wday.over .wbar { background: var(--out); }
+.wpace {
+  position: absolute;
+  left: 3px; right: 3px;
   height: 0;
-  border-top: 2px dashed var(--ink-2);
-  /* A page-coloured halo, so the dash still reads where it crosses a bar. */
-  filter: drop-shadow(0 0 0.75px var(--bg));
+  border-top: 2px dashed var(--ink);
+  opacity: 0.6;
 }
-.wlabel { font-size: 0.8125rem; line-height: 1.4; color: var(--ink-2); }
-.wday.now .wlabel { color: var(--accent); font-weight: 650; }
-
-/* Weekly spent and left, as two labelled columns. They wrap rather than clip when the
-   two will not sit side by side at a large text size. */
-.weekfigs {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 8px 12px;
-  margin-bottom: 13px;
+.wlabel { font-family: var(--display); font-weight: 700; font-size: 0.9375rem; color: var(--ink-2); }
+.wday.now .wlabel {
+  color: #1e1433;
+  background: var(--sky);
+  border: 2px solid var(--edge);
+  border-radius: 999px;
+  padding: 0 8px;
 }
-.weekfigs > div:last-child { text-align: right; margin-left: auto; }
-.weekfigs .value {
-  display: block;
-  font-size: 1.4375rem;
-  font-weight: 600;
-  letter-spacing: -0.8px;
-  line-height: 1.2;
-  white-space: nowrap;
-}
-.weekfigs .label {
-  display: block;
-  font-size: 0.8125rem;
-  line-height: 1.4;
-  color: var(--ink-2);
-  margin: 4px 0 0;
-}
-@media (max-width: 380px) {
-  .weekfigs .value { font-size: 1.25rem; }
-}
+.wday.sel .wwell { box-shadow: 0 0 0 3px var(--sky); }
+.wday { transition: transform var(--press-out); }
+.wday:active { transform: scale(0.94); transition: transform var(--press-in); }
 
-/* ── bars and tracks ─────────────────────────────────────────────────────── */
-
-.bar {
-  height: 5px;
-  border-radius: 6px;
-  background: var(--track);
-  overflow: hidden;
-  margin: 0 0 10px;
-}
-.bar.tall { height: 9px; }
-/* The allowance line sits straight under its own progress bar. */
-.bar + .sub { margin-top: 0; }
-/* No radius on the fill: the track is rounded and clips it. */
-.bar i { display: block; height: 100%; background: var(--accent); }
-.bar i.over { background: var(--overspend); }
-.bar i.quiet { background: var(--ink-2); }
-
-.trackrow { margin-top: 15px; }
-.trackrow .lab {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 0.9375rem;
-  line-height: 1.4;
-  margin-bottom: 8px;
-}
-.trackrow .lab .num { font-weight: 600; }
-.trackrow .bar { margin: 0; }
-
-/* ── spectrum + category rows ────────────────────────────────────────────── */
-
-.spectrum {
-  display: flex;
-  gap: 2px;
-  height: 9px;
-  border-radius: 6px;
-  overflow: hidden;
-  background: var(--track);
-}
-.spectrum i { display: block; min-width: 3px; }
-
-.catlist { list-style: none; margin: 6px 0 0; padding: 0; }
-/* The figure drops under the name when the two cannot share a line, instead of being pushed
-   off the edge: the name block's basis is 0, so the row wraps only when its longest word and
-   the figure genuinely do not fit together. */
-.catrow {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 12px;
-  align-items: center;
-  width: 100%;
-  text-align: left;
-  background: none;
-  border: 0;
-  padding: 11px 0;
-  min-height: 54px;
-  cursor: pointer;
-}
-.catrow:disabled { cursor: default; }
-.catlist li + li .catrow { border-top: 1px solid var(--line); }
-.catrow > span:nth-child(2) { flex: 1 1 0; }
-.cdot { flex: none; width: 10px; height: 10px; border-radius: 3px; }
-.cname { display: block; font-size: 0.9375rem; line-height: 1.35; }
-.cmeta { display: block; font-size: 0.75rem; line-height: 1.4; color: var(--ink-2); margin-top: 3px; }
-.cval { margin-left: auto; font-size: 1.0625rem; font-weight: 600; text-align: right; white-space: nowrap; }
-.cval small { display: block; font-size: 0.75rem; font-weight: 400; color: var(--ink-2); }
-/* A mover is a change in how much you spent, not money leaving: amber for more, accent for
-   less, never red [rule 3 -- nothing the maths self-corrects is an alarm]. */
-.cval.up { color: var(--warn-text); }
-.cval.ok { color: var(--accent); }
-
-/* ── transaction feed ────────────────────────────────────────────────────── */
-
-/* The date band is a rounded panel, drawn on a pseudo-element so the band itself can
-   be solid and full-bleed: it is sticky, and a transparent rounded edge would let the
-   rows scrolling beneath it show through at the corners. */
-.datehead {
-  position: sticky;
-  top: calc(env(safe-area-inset-top) + var(--nav-h));
-  z-index: 4;
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  margin: 15px calc(var(--gutter) * -1) 0;
-  padding: 8px var(--gutter);
-  background: var(--bg);
-  font-size: 0.75rem;
-  line-height: 1.4;
-  font-weight: 500;
-  color: var(--ink-2);
-}
-.datehead::before {
-  content: "";
-  position: absolute;
-  inset: 0 calc(var(--gutter) - 10px);
-  z-index: -1;
-  background: var(--panel);
-  border-radius: 8px;
-}
-.datehead .total { font-weight: 600; color: var(--ink); }
-
-.txn {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-height: 68px;
-  padding: 10px 0;
-  text-align: left;
-  background: none;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  cursor: pointer;
-}
-.txn > span:nth-child(2) { min-width: 0; flex: 1; }
-
-/* The glyph is the category's own hue, painted from currentColor on a bare icon.
-   No tile behind it: Open does not box things. */
-.glyph {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 31px;
-  width: 31px;
-  height: 35px;
-}
-.glyph svg {
-  width: 20px; height: 20px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.7;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.glyph svg .fill { fill: currentColor; stroke: none; }
-.glyph.lg { flex-basis: 44px; width: 44px; height: 44px; }
-.glyph.lg svg { width: 26px; height: 26px; }
-
-.tname { display: block; font-size: 0.9375rem; font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; }
-.tmeta { display: block; font-size: 0.75rem; line-height: 1.4; color: var(--ink-2); margin-top: 3px; }
-
-/* Every amount carries its direction [18 Sep 2026]: red is money leaving and green is
-   money arriving. The feed is mostly debits because most of what you do is spend, so a
-   column where the credits are the green exceptions is the shape of the truth.
-   Committed rows keep their lighter weight and no grey: weight is what makes them read
-   as quieter, and the rent leaving your account is money leaving your account. */
-.tamt { font-size: 1rem; font-weight: 600; letter-spacing: -0.45px; text-align: right; white-space: nowrap; flex-shrink: 0; }
-.tamt.credit { color: var(--good); }
-.tamt.debit { color: var(--out); }
-.tamt.fixed { font-weight: 500; }
-/* The two large figures follow the text setting, but never past the room the screen has for
-   them: a nowrap figure inside an overflow-x: hidden scroller does not scroll, it silently
-   loses its last digits. 12vw holds a 14-character amount at 200% text on a 320px phone and
-   is above the rem value at every width at 100%, so nothing changes there. */
-.tamt.lg { font-size: min(2.4375rem, 12vw); letter-spacing: -1.9px; line-height: 1.1; }
-@media (max-width: 380px) {
-  .tamt { font-size: 0.9375rem; }
-  .tamt.lg { font-size: min(2.0625rem, 12vw); }
-}
-
-/* A date is not a label. */
-.chip.date { text-transform: none; }
-.chip {
-  font-style: normal;
-  font-size: 0.6875rem;
-  line-height: 1.4;
-  font-weight: 500;
-  color: var(--ink-2);
-  background: var(--panel);
-  border-radius: 20px;
-  padding: 3px 7px;
-  margin-left: 6px;
-  vertical-align: 1px;
-  white-space: nowrap;
-}
-/* On a row, the date it was last checked is a second line under the name. */
-.prow .chip.date {
-  display: block;
-  background: none;
-  padding: 0;
-  margin: 3px 0 0;
-  font-size: 0.75rem;
-  font-weight: 400;
-  white-space: normal;
-  vertical-align: baseline;
-}
-
-/* ── search and filters ──────────────────────────────────────────────────── */
-
-.search { position: relative; margin: 0; }
-.search svg {
-  position: absolute;
-  left: 11px; top: 50%;
-  transform: translateY(-50%);
-  width: 18px; height: 18px;
-  fill: none;
-  stroke: var(--ink-2);
-  stroke-width: 1.9;
-  stroke-linecap: round;
-  pointer-events: none;
-}
-.search input {
-  width: 100%;
-  min-height: 45px;
-  padding: 0 44px 0 37px;
-  background: var(--panel);
-  color: var(--ink);
-  border: 0;
-  border-radius: var(--r-ctl);
-  font: inherit;
-  font-size: max(16px, 1rem); /* never under 16px, or Safari zooms the viewport on focus */
-  letter-spacing: inherit;
-}
-.search input::placeholder { color: var(--ink-2); }
-.search input::-webkit-search-cancel-button { -webkit-appearance: none; }
-.search .clear {
-  position: absolute;
-  right: 0; top: 50%;
-  transform: translateY(-50%);
-  width: 44px; height: 44px;
-  padding: 0;
-  border: 0; background: none;
-  color: var(--ink-2);
-  display: grid; place-items: center;
-  cursor: pointer;
-}
-.search .clear svg { position: static; transform: none; width: 15px; height: 15px; }
-
-/* Chips wrap into rows rather than scrolling sideways: every option is on screen
-   without a gesture, and no horizontal axis exists to compete with a sheet's
-   drag-to-dismiss. Sheet.tsx keeps its axis lock for anything that does scroll. */
-.chiprow {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin: 9px 0 12px;
-}
-.fchip {
-  appearance: none;
-  flex: 1 1 auto;
-  min-width: 44px;
-  min-height: 44px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: 23px;
-  background: var(--panel);
-  color: var(--ink-2);
-  font-size: 0.8125rem;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-}
-/* Selection is ink on page, the same inversion in both themes. */
-.fchip.on { background: var(--ink); color: var(--bg); }
-
-.summaryline { font-size: 0.75rem; line-height: 1.6; color: var(--ink-2); margin: 0 0 12px; }
-.summaryline b { color: var(--ink); font-weight: 600; }
-
-/* ── charts ──────────────────────────────────────────────────────────────── */
-
-.chartbox { position: relative; }
-.chart { width: 100%; height: auto; display: block; overflow: visible; touch-action: pan-y; }
-.chart .grid { stroke: var(--grid); stroke-width: 1; }
-.chart .axis { font-size: 11px; fill: var(--ink-2); }
-.chart .axis.end { text-anchor: end; }
-.chart .axis.mid { text-anchor: middle; }
-.chart .axis.now { fill: var(--ink); font-weight: 700; }
-
-/* The well is the full-scale track a bar grows inside. */
-.chart .well { fill: var(--track); }
-.chart .bar-under { fill: var(--accent); }
-.chart .bar-over  { fill: var(--overspend); }
-.chart .bar-live  { fill: var(--ink-2); }
-.chart .baseline  { stroke: var(--ink-2); stroke-width: 2; stroke-dasharray: 3 2.5; fill: none;
-                    filter: drop-shadow(0 0 0.75px var(--bg)); }
-
-/* Being behind fills a much larger region than being ahead, so it gets a lighter wash.
-   Otherwise the state the maths treats as self-correcting is the loudest thing on the
-   screen. */
-.chart .area   { fill: var(--accent); opacity: 0.08; }
-.chart .area.over { fill: var(--overspend); opacity: 0.06; }
-.chart .line   { fill: none; stroke: var(--accent); stroke-width: 2.5;
-                 stroke-linejoin: round; stroke-linecap: round; }
-.chart .line.over { stroke: var(--overspend); }
-.chart .proj   { fill: none; stroke: var(--ink-2); stroke-width: 1.5; stroke-dasharray: 4 5; }
-.chart .pt     { fill: var(--accent); }
-.chart .pt.over { fill: var(--overspend); }
-.chart .nowline { stroke: var(--line); stroke-width: 1; }
-/* The selected week: the panel tone, plus a hairline, because the tone alone is barely there
-   in the light theme. */
-.chart .sel { fill: var(--panel); stroke: var(--ink-2); stroke-width: 1; }
-
-.legend {
-  display: flex;
-  gap: 4px 14px;
-  flex-wrap: wrap;
-  font-size: 0.75rem;
-  line-height: 1.5;
-  color: var(--ink-2);
-  margin-top: 10px;
-}
-.legend span { display: flex; align-items: center; gap: 6px; }
-.legend i { width: 12px; height: 3px; border-radius: 2px; flex: none; }
-.legend i.under { background: var(--accent); }
-.legend i.over { background: var(--overspend); }
-.legend i.quiet { background: var(--ink-2); }
-.legend i.dash { height: 0; border-top: 2px dashed var(--ink-2); background: none; border-radius: 0; }
-
-/* Tap-to-select, not hover. Selection persists until you tap elsewhere, and the readout
-   keeps a fixed minimum height so selecting does not reflow the page. */
 .readout {
+  min-height: 1.5em;
+  margin-top: 10px;
+  color: var(--ink-2);
+  font-size: 0.9375rem;
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 12px;
-  margin: 9px 0 16px;
-  font-size: 0.8125rem;
-  line-height: 1.6;
-  color: var(--ink-2);
-  min-height: 3.2em;
+  gap: 4px 12px;
 }
 .readout strong { color: var(--ink); font-weight: 600; }
-.readout .up { color: var(--warn-text); }
-.readout .ok { color: var(--accent); }
 
-/* ── ledger rows ─────────────────────────────────────────────────────────── */
+/* ── Today: the four numbers ────────────────────────────────────────────── */
 
-.lrow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+/* A 2x2 of tiles. Two columns while each tile has 9rem; one at large text. */
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
   gap: 12px;
-  min-height: 54px;
-  font-size: 0.9375rem;
-  line-height: 1.35;
 }
-.lrow + .lrow { border-top: 1px solid var(--line); }
-.lrow .k { min-width: 0; }
-.lrow .v { font-size: 1.0625rem; font-weight: 600; white-space: nowrap; }
-.lrow.total { border-top: 1px solid var(--ink); }
-.lrow.total .v { font-weight: 700; }
-
-.prow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  min-height: 54px;
-  padding: 0;
-  text-align: left;
-  background: none;
-  border: 0;
-  font-size: 0.9375rem;
-  line-height: 1.35;
-  color: inherit;
-}
-.prow + .prow { border-top: 1px solid var(--line); }
-/* A row that carries an expandable panel is wrapped, so the two .prow elements are never
-   siblings and the rule above cannot reach them. The wrapper takes the divider instead. */
-.prowitem + .prowitem { border-top: 1px solid var(--line); }
-.prowitem > .prow + .prow { border-top: 0; }
-
-/* ListRow. The growing half must be allowed to shrink: a flex item's default min-width is
-   auto, which is its content, so a long detail line pushed the figure past the right edge
-   and gave the sheet a horizontal scroll axis. */
-.listrow { align-items: flex-start; flex-wrap: wrap; row-gap: 2px; padding: 12px 0; }
-.listrow .pmain { display: grid; gap: 2px; min-width: 0; text-align: left; flex: 1 1 5rem; }
-.listrow .pname { font-weight: 500; overflow-wrap: anywhere; }
-.listrow .pmeta {
-  font-size: 0.75rem;
-  line-height: 1.4;
-  color: var(--ink-2);
-  overflow-wrap: anywhere;
-}
-.listrow .trail { padding-top: 1px; margin-left: auto; }
-button.prow { cursor: pointer; }
-.prow .v { font-size: 1.0625rem; font-weight: 600; white-space: nowrap; }
-.listrow .v { font-size: 1rem; }
-.prow .v.in  { color: var(--good); }
-.prow .v.out { color: var(--out); }
-/* Value and chevron are one unit at the trailing edge. */
-.prow .trail { display: flex; align-items: center; gap: 8px; flex: none; }
-.prow .go { color: var(--ink-2); display: grid; place-items: center; }
-.prow .go svg { width: 14px; height: 14px; fill: none; stroke: currentColor;
-                stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round;
-                display: block; }
-.prows { margin-top: 0; }
-.prows .prow { flex-wrap: wrap; row-gap: 2px; padding: 6px 0; }
-/* Basis 0, so the row wraps only when the label's longest word and the figure genuinely cannot
-   share a line -- not whenever the label happens to be long. */
-.prows .prow > :first-child { flex: 1 1 0; }
-.prows .prow .trail { margin-left: auto; }
-
-/* ── figures ─────────────────────────────────────────────────────────────── */
-
-.bigfig {
-  font-size: min(2.4375rem, 12vw);
-  font-weight: 600;
-  letter-spacing: -1.9px;
+.tile { padding: 14px 16px 16px; display: grid; gap: 2px; align-content: start; }
+.tile .tk { font-weight: 600; font-size: 0.9375rem; line-height: 1.25; }
+.tile .tv {
+  font-family: var(--display);
+  font-weight: 800;
+  font-size: 1.625rem;
   line-height: 1.1;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
-.biglabel { font-size: 0.9375rem; color: var(--ink-2); margin: 6px 0 0; }
-.positiontotal { padding: 3px 0 17px; border-bottom: 1px solid var(--line); }
-@media (max-width: 380px) {
-  .bigfig { font-size: min(2.0625rem, 12vw); }
-}
+.tile .tm { font-size: 0.875rem; font-weight: 500; }
 
-/* ── disclosure ──────────────────────────────────────────────────────────── */
+/* ── buttons ────────────────────────────────────────────────────────────── */
 
-.disclose {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  width: 100%;
-  min-height: 46px;
-  margin-top: 9px;
-  padding: 0;
-  background: none;
-  border: 0;
-  color: var(--accent);
-  font-size: 0.875rem;
-  line-height: 1.4;
-  text-align: left;
-  cursor: pointer;
-}
-.disclose svg {
-  flex: none;
-  width: 16px; height: 16px;
-  fill: none; stroke: currentColor;
-  stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
-  transition: transform 0.18s ease-out;
-}
-.disclose[aria-expanded="true"] svg { transform: rotate(180deg); }
-
-/* ── sheet ───────────────────────────────────────────────────────────────── */
-
-.scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-  background: var(--scrim);
-  border: 0;
-  padding: 0;
-  border-radius: 0;
-  animation: fade 0.2s ease-out;
-}
-.scrim:active { opacity: 1; }
-@keyframes fade { from { opacity: 0; } }
-
-.sheet {
-  position: fixed;
-  left: 0; right: 0; bottom: 0;
-  z-index: 41;
-  /* Full height only when it would overflow; a short sheet hugs its content. The inset
-     keeps its first line clear of the notch. */
-  max-height: 100vh;
-  max-height: 100dvh;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  /* Solid. A sheet is a surface you read and type into, so nothing shows through it. */
-  background: var(--bg);
-  border-top: 1px solid var(--line);
-  border-radius: 30px 30px 0 0;
-  box-shadow: var(--sheet-shadow);
-  padding: max(10px, env(safe-area-inset-top)) var(--gutter)
-           calc(25px + env(safe-area-inset-bottom));
-  animation: rise 0.26s cubic-bezier(0.32, 0.72, 0, 1);
-}
-@keyframes rise { from { transform: translateY(100%); } }
-.sheet .inner { max-width: 30rem; margin: 0 auto; }
-/* The panel takes focus on open so a screen reader starts at the dialog. It is a focus anchor,
-   not a control, so it gets no ring of its own; every control inside keeps the global one. */
-.sheet:focus-visible { outline: none; }
-
-.grab {
-  width: 34px; height: 5px;
-  border-radius: 9px;
-  background: var(--line);
-  margin: 0 auto 14px;
-}
-/* Done drops under the title rather than squeezing it: at a large text size the title kept its
-   row and was split mid-word to make room. */
-.sheethead {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-  margin-bottom: 8px;
-}
-.sheettitle {
-  flex: 1 1 min-content;
-  font-size: 1.5625rem;
-  line-height: 1.2;
-  font-weight: 650;
-  letter-spacing: -0.7px;
-  min-width: 0;
-  overflow-wrap: break-word;
-  /* If a single word is wider than the screen (200% text on a 320px phone), break it at a syllable. */
-  -webkit-hyphens: auto;
-  hyphens: auto;
-}
-.sheetclose {
-  flex: none;
-  margin-left: auto;
-  min-width: 44px; height: 44px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 22px;
-  background: var(--panel);
-  color: var(--accent);
-  font-size: 0.8125rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-.sheetsub { font-size: 0.875rem; line-height: 1.5; color: var(--ink-2); margin: 0 0 20px; }
-
-.srow {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  min-height: 54px;
-  font-size: 0.9375rem;
-  line-height: 1.35;
-  border-top: 1px solid var(--line);
-}
-.srow:first-of-type { border-top: 0; }
-.srow .k { min-width: 0; }
-.srow .v { font-weight: 600; text-align: right; }
-
-/* An explanation, not a callout: plain secondary text. */
-.why {
-  font-size: 0.8125rem;
-  line-height: 1.6;
-  color: var(--ink-2);
-  margin-top: 16px;
-}
-
-/* What this will do, as three named figures rather than a sentence about them. */
-.effects {
-  background: var(--panel);
-  border-radius: 14px;
-  padding: 7px 12px;
-  margin-top: 20px;
-}
-.effects .erow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 38px;
-  font-size: 0.8125rem;
-}
-.effects .erow + .erow { border-top: 1px solid var(--line); }
-.effects .v { font-size: 0.875rem; font-weight: 600; text-align: right; }
-/* No hue on the values. A falling balance is not a warning and a rising one is not
-   praise. */
-.effects .v.nil { font-weight: 500; color: var(--ink-2); }
-
-/* ── controls ────────────────────────────────────────────────────────────── */
-
-.label { display: block; margin: 19px 0 7px; color: var(--ink-2); font-size: 0.8125rem; line-height: 1.4; font-weight: 400; }
-
-.input {
-  width: 100%;
-  min-width: 0;
-  max-width: 100%;
-  min-height: 49px;
-  padding: 12px;
-  background: var(--panel);
-  color: var(--ink);
-  border: 0;
-  border-radius: var(--r-ctl);
-  font: inherit;
-  font-size: max(16px, 1rem); /* never under 16px, or Safari zooms the viewport on focus */
-  letter-spacing: inherit;
-}
-.input::placeholder { color: var(--ink-2); opacity: 1; }
-.input.big {
-  font-size: 2.125rem;
-  font-weight: 600;
-  letter-spacing: -1.3px;
-  min-height: 68px;
-  font-variant-numeric: tabular-nums;
-}
-.input:focus-visible { outline-offset: 0; border-radius: var(--r-ctl); }
-
-/* iOS renders a date input as a tappable value that opens a wheel picker, and centres that
-   value inside the field -- so "When" sits centred while Amount and Note above it sit
-   left. Neither engine available here reproduces it, so this is applied from the known
-   remedy and has NOT been observed to work on a device. text-align on the element AND on
-   the shadow value node, because iOS has used both across versions. appearance: none drops
-   the intrinsic sizing that makes the field refuse to shrink; min-width: 0 lets it shrink
-   inside its container. type="time" needs the identical treatment, or the field holds its
-   native width and pushes the row wider than the sheet. */
-.input[type="date"],
-.input[type="time"] {
-  -webkit-appearance: none;
-  appearance: none;
-  min-width: 0;
-  text-align: left;
-}
-.input[type="date"]::-webkit-date-and-time-value,
-.input[type="time"]::-webkit-date-and-time-value {
-  text-align: left;
-  margin: 0;
-  min-width: 0;
-}
-
-/* Primary action: solid, pill-shaped. */
 .btn {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
-  min-height: 52px;
-  margin-top: 22px;
-  padding: 0 18px;
-  background: var(--accent);
-  color: var(--on-accent);
-  border: 0;
-  border-radius: 26px;
-  font-size: 1.0625rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-.btn:disabled { opacity: 0.35; }
-.btn.slim { width: auto; min-width: 9rem; margin: 16px auto 0; }
-
-/* An ordinary second action, as text. `quiet` is destructive and is drawn separately. */
-.btn.second {
-  justify-content: flex-start;
-  text-align: left;
-  min-height: 48px;
-  margin-top: 7px;
-  padding: 0;
-  background: none;
-  color: var(--accent);
-  border-radius: 0;
-  font-size: 1rem;
-  font-weight: 500;
-}
-.btn + .btn.second { margin-top: 10px; }
-
-/* Destructive. A full pill in --out on the panel tone, so it is unmistakable and cannot be
-   read as an ordinary second action. */
-.btn.quiet {
-  min-height: 50px;
-  margin-top: 14px;
-  background: var(--panel);
-  color: var(--out);
-  border-radius: 25px;
-  font-size: 1rem;
-}
-
-/* Today's actions. Add Expense is the one primary: solid in the colour of money leaving.
-   Settle up is the colour of money arriving, on the panel tone. */
-.btn.hero {
-  min-height: 52px;
-  margin-top: 18px;
-  background: var(--out);
-  color: var(--on-out);
-  border-radius: 27px;
-}
-.btn.hero svg {
-  flex: none;
-  width: 20px; height: 20px;
-  fill: none; stroke: currentColor;
-  stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
-}
-.btn.glass {
-  min-height: 50px;
-  margin-top: 10px;
-  background: var(--panel);
+  min-height: 56px;
+  padding: 12px 20px;
+  border-radius: 999px;
+  border: var(--line) solid var(--edge);
+  box-shadow: var(--shadow);
+  background: var(--surface);
   color: var(--ink);
-  border-radius: 25px;
-  font-size: 1rem;
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: 1.1875rem;
+  transition: transform var(--press-out), box-shadow var(--press-out);
 }
-.btn.glass.in { color: var(--good); }
-/* Names the account the sheet actually moves. */
-.btn.glass .pill {
-  font-size: 0.6875rem;
-  line-height: 1.4;
-  font-weight: 500;
-  color: var(--ink-2);
-  background: var(--raised);
-  border-radius: 20px;
-  padding: 3px 7px;
-  /* --raised is the page colour in the light theme, so the pill takes an edge. */
-  box-shadow: 0 0 0 1px var(--line);
+.btn:active:not(:disabled) {
+  transform: translate(var(--lift), var(--lift));
+  box-shadow: 0 0 0 var(--shadow-color);
+  transition: transform var(--press-in), box-shadow var(--press-in);
 }
+.btn svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; }
+.btn + .btn { margin-top: 12px; }
 
-/* Three capsules, one row. Direction is the label's colour: out spends, in receives. */
+/* Add Expense: mirchi, because it is money leaving. */
+.btn.hero { background: var(--out); color: #ffffff; min-height: 62px; font-size: 1.3125rem; }
+.btn.water { background: var(--blue); color: #ffffff; }
+/* Destructive. Never an ordinary second action. */
+.btn.quiet { background: var(--surface); color: var(--out); }
+.btn.slim { width: auto; min-height: 46px; padding: 8px 18px; font-size: 1.0625rem; }
+
+.linkbtn { min-height: 44px; min-width: 44px; padding: 0 4px; color: var(--link); font-weight: 600; }
+
+.actions { margin-top: 26px; container-type: inline-size; }
+
+/* Four equal secondary actions. Stack only when larger text needs the width. */
 .quickrow {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 6px;
-  margin-top: 12px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+  gap: 0.75rem;
+  margin-top: 0.875rem;
+}
+@container (max-width: 17rem) {
+  .quickrow { grid-template-columns: minmax(0, 1fr); }
 }
 .qbtn {
-  appearance: none;
-  flex: 1 1 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 44px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 23px;
-  background: var(--panel);
-  color: var(--ink);
-  font-size: 0.75rem;
-  font-weight: 600;
-  line-height: 1.25;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.qbtn.out { color: var(--out); }
-.qbtn.in  { color: var(--good); }
-@media (max-width: 380px) {
-  .quickrow { gap: 5px; }
-  .qbtn { padding: 0 8px; }
-}
-
-/* ── states ──────────────────────────────────────────────────────────────── */
-
-.sk { background: var(--track); border-radius: 8px; }
-@media (prefers-reduced-motion: no-preference) {
-  .sk { animation: pulse 1.5s ease-in-out infinite; }
-  @keyframes pulse { 50% { opacity: 0.55; } }
-}
-
-.empty {
-  padding: 44px 0;
-  text-align: center;
-  color: var(--ink-2);
-  font-size: 0.9375rem;
-}
-.err { color: var(--error); }
-.muted { color: var(--ink-2); }
-
-/* A warning is a panel and a word in --warn, not an alarm. */
-.notice {
-  border-radius: var(--r-ctl);
-  padding: 13px;
-  font-size: 0.8125rem;
-  line-height: 1.6;
-  margin-top: 13px;
-}
-.notice.warn { background: var(--panel); color: var(--warn-text); }
-
-/* Text for assistive technology only: the charts' figures, which are otherwise reachable only
-   by tapping a bar. */
-.sr-only {
-  position: absolute;
-  width: 1px; height: 1px;
-  margin: -1px; padding: 0;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-  border: 0;
-}
-
-/* ── auth ────────────────────────────────────────────────────────────────── */
-
-.authwrap {
-  min-height: 100dvh;
   display: grid;
   place-items: center;
-  padding: 24px;
-}
-.authcard { width: 100%; max-width: 22rem; }
-.authcard h1 {
-  margin: 0 0 4px;
-  font-size: 1.75rem;
+  min-height: 3.5rem;
+  padding: 0.625rem 0.375rem;
+  border-radius: var(--r-ctl);
+  font-family: var(--display);
   font-weight: 700;
-  letter-spacing: -0.9px;
-}
-.authcard .tag { color: var(--ink-2); font-size: 0.9375rem; margin: 0 0 24px; }
-
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation-duration: 0.001ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.001ms !important;
-  }
+  font-size: 1.0625rem;
+  line-height: 1.1;
+  text-align: center;
 }
 
-/* ── add / settle sheets ─────────────────────────────────────────────────── */
+/* ── panels and rows (sheets, lists) ────────────────────────────────────── */
 
-/* A category chip carries its own hue as a dot. The name still does the identifying --
-   colour never carries it alone [invariant: catColor]. */
-.fchip.cat { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
-/* The ledger filter row stretches its chips to fill the line. A picker does not: a lone chip
-   wrapped onto its own row should not become a full-width bar. */
-.chiprow.wrap .fchip { flex: 0 0 auto; padding: 0 12px; }
-.chiprow.wrap { gap: 6px; }
-.catdot { width: 9px; height: 9px; border-radius: 3px; flex: none; }
-.fchip.cat.on .catdot { outline: 1.5px solid var(--bg); }
+.panel { background: var(--surface); border: var(--line) solid var(--edge); border-radius: var(--r-block); overflow: hidden; }
 
-/* Two mutually exclusive answers, both visible. A select would hide the option you are not
-   on, and the whole point of this control is that "someone else paid" is discoverable. */
-.segmented {
+.row {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px;
-  padding: 3px;
-  background: var(--panel);
-  border-radius: var(--r-ctl);
+  align-items: center;
+  gap: 2px 12px;
+  width: 100%;
+  min-height: 56px;
+  padding: 10px 16px;
+  text-align: left;
 }
-/* Equal shares while every label fits; the row wraps only when the longest words stop fitting,
-   which is what a grid of 1fr columns could not do -- it overflowed the pill instead. */
-.segmented button {
-  appearance: none;
-  flex: 1 1 0;
-  min-width: min-content;
-  border: 0;
-  background: none;
-  min-height: 44px;
-  padding: 3px 6px;
-  border-radius: 9px;
-  color: var(--ink-2);
-  font-size: 0.875rem;
-  line-height: 1.25;
-  cursor: pointer;
-}
-.segmented button.on {
-  background: var(--raised);
-  color: var(--ink);
-  font-weight: 600;
-  box-shadow: 0 1px 5px var(--shadow), 0 0 0 1px var(--line);
-}
-/* The Insights period switch has room above it; the ones inside a form do not. */
-.segmented.period { margin-top: 22px; }
-.segmented.period button { font-size: 0.8125rem; }
+.row + .row { border-top: 2px solid var(--track); }
+.row .rmain { flex: 1 1 5rem; min-width: 0; display: grid; }
+.row .k { font-weight: 500; }
+.row .meta { color: var(--ink-2); font-size: 0.875rem; line-height: 1.3; }
+.row .v { margin-left: auto; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
-/* The label sits left and the box right, as a system checkbox row does. The DOM order is
-   unchanged -- box then label -- so assistive tech reads it the way it always did. */
+/* ListRow: the openable row of Commitments and Income. flex-wrap with a 5rem
+   floor: the figure drops under the name only when the two cannot share a line. */
+.listrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  width: 100%;
+  min-height: 60px;
+  padding: 10px 12px 10px 16px;
+  text-align: left;
+}
+.listrow + .listrow { border-top: 2px solid var(--track); }
+.listrow .pmain { flex: 1 1 5rem; min-width: 0; display: grid; }
+.listrow .pname { font-weight: 500; }
+.listrow .pmeta { color: var(--ink-2); font-size: 0.875rem; line-height: 1.3; }
+.listrow .trail { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.listrow .v { font-weight: 600; white-space: nowrap; }
+/* A row of a panel that opens something: Bills in "What will I have on…". */
+.aheadnw { margin-top: 16px; }
+.aheadnw .v { font-family: var(--display); font-weight: 800; font-size: 1.125rem; }
+.row.rowlink { gap: 2px 8px; padding-right: 12px; }
+.row.rowlink .v { margin-left: auto; }
+.row.rowlink .go { display: grid; }
+.row.rowlink .go svg,
+.listrow .go svg, .icon {
+  width: 18px; height: 18px;
+  fill: none; stroke: var(--ink-2); stroke-width: 2.2;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+
+/* ── Wallet ─────────────────────────────────────────────────────────────── */
+
+/* Hidden above Insights. A pull from the top draws it open; the height follows
+   the thumb while pulling and springs to fit on release. */
+.wallet {
+  position: relative;
+  overflow: hidden;
+  height: 0;
+  margin: 0 calc(-1 * var(--gutter));
+  transition: height 0.42s cubic-bezier(0.22, 1.2, 0.36, 1);
+}
+.wallet.dragging { transition: none; }
+.wallet .winner { padding: 4px 0 22px; }
+.wallet:not(.open):not(.dragging) .winner { visibility: hidden; }
+
+.whead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--gutter);
+  min-height: 44px;
+}
+.whead h2 { font-family: var(--display); font-weight: 800; font-size: 1.5rem; }
+
+.wcards {
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scroll-padding-inline: var(--gutter);
+  /* Room for the outline and the hard shadow: a scroll container clips both axes. */
+  padding: 10px var(--gutter) 20px;
+  scrollbar-width: none;
+}
+.wcards::-webkit-scrollbar { display: none; }
+
+/* A card is a collectible: bank-card proportions, flat colour, a dot pattern, a
+   chip, the thick outline. The width leaves the next one peeking. */
+.wcard {
+  position: relative;
+  flex: 0 0 calc(100% - 2 * var(--gutter) - 24px);
+  max-width: 360px;
+  aspect-ratio: 1.586;
+  scroll-snap-align: start;
+  padding: 16px 18px;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  text-align: left;
+  overflow: hidden;
+  isolation: isolate;
+  border: var(--line) solid var(--edge);
+  border-radius: var(--r-block);
+  box-shadow: var(--shadow);
+}
+.wcard.spend { background: var(--blue); color: #ffffff; }
+.wcard.save { background: var(--purple); color: #ffffff; }
+.wcard.split { background: var(--sky); color: #1e1433; }
+.wcard.split.owe { background: var(--out); color: #ffffff; }   /* you owe: red, as money leaving */
+
+/* Dots in one corner, fading toward the middle. */
+.wcard::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-image: radial-gradient(currentColor 1.6px, transparent 1.8px);
+  background-size: 12px 12px;
+  opacity: 0.22;
+  -webkit-mask-image: radial-gradient(circle at 100% 100%, #000 0, transparent 70%);
+  mask-image: radial-gradient(circle at 100% 100%, #000 0, transparent 70%);
+}
+
+.wtop { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.wname { display: block; font-family: var(--display); font-weight: 700; font-size: 1.25rem; line-height: 1.1; }
+.wkind { display: block; font-size: 0.9375rem; font-weight: 500; opacity: 0.9; }
+.wchip {
+  flex: none;
+  width: 38px;
+  height: 28px;
+  border-radius: 7px;
+  background: var(--sky);
+  border: 2px solid #1e1433;   /* inside a fill: aubergine in both themes */
+  background-image: linear-gradient(90deg, transparent 45%, rgba(30, 20, 51, 0.5) 45% 55%, transparent 55%),
+                    linear-gradient(0deg, transparent 45%, rgba(30, 20, 51, 0.5) 45% 55%, transparent 55%);
+}
+.wcard.split .wchip { background-color: #ffffff; }
+
+.wamt {
+  font-family: var(--display);
+  font-weight: 800;
+  font-size: min(2.375rem, 10.5vw);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* Hidden is not the figure blurred: the figure is not in the page at all. */
+.wamt.hidden { letter-spacing: 0.08em; opacity: 0.75; }
+.wamt.shown { animation: pop 300ms cubic-bezier(0.34, 1.7, 0.64, 1); }
+@keyframes pop { from { transform: scale(0.85); opacity: 0; } }
+.wfoot { display: block; font-size: 0.875rem; font-weight: 500; opacity: 0.9; margin-top: 6px; }
+
+.wdots { display: flex; justify-content: center; gap: 8px; }
+.wdots i {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  border: 2px solid var(--edge);
+  background: var(--surface);
+  transition: width 0.2s, background-color 0.2s;
+}
+.wdots i.on { width: 24px; background: var(--sky); }
+
+.wactions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 18px var(--gutter) 0; }
+.wactions .btn { flex: 1 1 auto; width: auto; margin: 0; }
+
+/* ── chips and segmented control ────────────────────────────────────────── */
+
+.chiprow { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.seg {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  border: var(--line) solid var(--edge);
+  background: var(--surface);
+}
+.seg button { min-height: 44px; border-radius: 999px; font-weight: 600; color: var(--ink-2); }
+.seg button.on { background: var(--sky); color: #1e1433; }
+
+/* ── forms ──────────────────────────────────────────────────────────────── */
+
+.label { display: block; font-weight: 600; margin: 18px 0 8px; }
+.input {
+  width: 100%;
+  min-height: 54px;
+  padding: 12px 16px;
+  border-radius: var(--r-ctl);
+  border: var(--line) solid var(--edge);
+  background: var(--surface);
+  font-size: 1.0625rem;
+}
+.input.big { font-family: var(--display); font-weight: 800; font-size: min(2.125rem, 9vw); min-height: 68px; }
+.input:focus-visible { box-shadow: var(--focus); }
+/* iOS Safari draws date and time inputs as native controls with their own intrinsic
+   width and height, so in a sheet they sat a little longer and taller than every
+   text field beside them [8 Nov 2026]. Stripped back to a plain box the same size. */
+.input[type="date"], .input[type="time"] {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+}
+/* The value box carries its own minimum height on iOS; one text line, like the rest. */
+.input::-webkit-date-and-time-value { text-align: left; margin: 0; min-height: 1.45em; }
+
+.notice { margin-top: 14px; padding: 12px 14px; border-radius: var(--r-ctl); border: 2px solid var(--edge); background: var(--field); }
+.notice.warn { background: var(--sky); color: #1e1433; font-weight: 600; }
+.foot { color: var(--ink-2); font-size: 0.9375rem; margin-top: 14px; }
+
+/* What a save will change, as figures. "No change" is written out, never left off. */
+.effects { margin-top: 18px; border-radius: var(--r-ctl); border: 2px solid var(--edge); background: var(--field); padding: 4px 14px; }
+.erow { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; }
+.erow + .erow { border-top: 2px solid var(--track); }
+.erow .k { color: var(--ink-2); }
+.erow .v { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+.erow .v.nil { color: var(--ink-2); font-weight: 500; }
+
+/* ── sheets ─────────────────────────────────────────────────────────────── */
+
+/* Opaque, and outlined like everything else. Full height only when the content
+   needs it. */
+.scrim { position: fixed; inset: 0; z-index: 40; background: var(--scrim); animation: fade 0.2s ease-out both; }
+.scrim, .sheet, .sheet .inner { touch-action: pan-y pinch-zoom; }
+.sheet {
+  position: fixed;
+  z-index: 41;
+  left: 0; right: 0; bottom: 0;
+  max-height: 100dvh;
+  max-width: 560px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  background: var(--ground);
+  border: var(--line) solid var(--edge);
+  border-bottom: 0;
+  border-radius: 28px 28px 0 0;
+  animation: rise 0.36s cubic-bezier(0.22, 1.15, 0.36, 1) both;
+}
+/* Sheet.tsx focuses the sheet itself so the trap has somewhere to start; a ring round
+   the whole surface says nothing the sheet's arrival has not already said. */
+.sheet:focus, .sheet:focus-visible { outline: none; box-shadow: none; }
+.sheet .inner {
+  overflow: hidden auto;
+  overscroll-behavior: none contain;
+  padding: max(10px, env(safe-area-inset-top)) var(--gutter) calc(24px + env(safe-area-inset-bottom, 0px));
+}
+.grab { width: 44px; height: 6px; border-radius: 999px; background: var(--edge); opacity: 0.35; margin: 0 auto 8px; }
+.sheethead { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; }
+.sheettitle { font-family: var(--display); font-weight: 800; font-size: 1.75rem; line-height: 1.1; overflow-wrap: anywhere; }
+.sheetclose { flex: none; min-height: 44px; min-width: 44px; padding: 0 4px; color: var(--link); font-weight: 700; }
+.sheetsub { color: var(--ink-2); margin-top: 2px; }
+
+@keyframes fade { from { opacity: 0; } }
+@keyframes rise { from { transform: translateY(100%); } }
+
+/* ── sheet furniture ────────────────────────────────────────────────────── */
+
+/* Secondary sentences in a form, and the one-line "why" under a transaction. */
+.sub, .why { color: var(--ink-2); font-size: 0.9375rem; margin-top: 12px; }
+.lede { font-weight: 500; margin-bottom: 14px; }
+.lede b { font-family: var(--display); font-weight: 800; font-size: 1.125em; }
+
+/* Two answers to one question (Who paid?). Same look as .seg. */
+.segmented {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  border: var(--line) solid var(--edge);
+  background: var(--surface);
+}
+.segmented button { min-height: 44px; border-radius: 999px; font-weight: 600; color: var(--ink-2); }
+.segmented button.on { background: var(--sky); color: #1e1433; }
+
+.seg.period { margin-top: 22px; }
+
+/* A tick box that is the whole row. */
 .toggle {
   display: flex;
-  flex-direction: row-reverse;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 16px;
+  text-align: left;
+  font-weight: 500;
+}
+.toggle .box {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-top: 1px;
+  border-radius: 8px;
+  border: var(--line) solid var(--edge);
+  background: var(--surface);
+  display: grid;
+  place-items: center;
+  transition: background-color 0.15s;
+}
+.toggle .box.on { background: var(--sky); }
+.toggle .box.on::after {
+  content: "";
+  width: 10px;
+  height: 6px;
+  border-left: 3px solid #1e1433;
+  border-bottom: 3px solid #1e1433;
+  transform: translateY(-2px) rotate(-45deg);
+}
+
+/* A row that opens something further down or in another sheet. */
+.disclose {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   width: 100%;
-  min-height: 52px;
-  margin-top: 9px;
-  padding: 0;
-  background: none;
-  border: 0;
-  color: var(--ink);
-  font-size: 0.9375rem;
+  min-height: 48px;
+  margin-top: 12px;
   text-align: left;
-  cursor: pointer;
+  color: var(--link);
+  font-weight: 600;
 }
-.toggle .box {
-  position: relative;
-  flex: none;
-  width: 22px; height: 22px;
-  border-radius: 7px;
-  border: 1.5px solid var(--ink-2);
-  background: var(--bg);
+.disclose svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; }
+
+/* Label-and-figure lines inside a sheet. */
+.srow, .lrow {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+  padding: 10px 0;
+  border-bottom: 2px solid var(--track);
 }
-.toggle .box.on {
-  background: var(--accent);
-  border-color: var(--accent);
+.srow .k, .lrow .k { color: var(--ink-2); }
+.srow .v, .lrow .v { font-weight: 600; margin-left: auto; text-align: right; }
+
+/* Commitments and Income: one outlined block per item, opening in place. */
+.prowitem {
+  margin-top: 10px;
+  border: 2px solid var(--edge);
+  border-radius: var(--r-ctl);
+  background: var(--surface);
+  overflow: hidden;
 }
-/* The tick is two borders on a rotated box: crisp at any scale and needs no icon font. */
-.toggle .box.on::after {
-  content: "";
+.prowitem > :not(.listrow) { margin-left: 16px; margin-right: 16px; }
+/* Anything width: 100% (a field, a button, a toggle, a segmented control) with those
+   margins is 32px wider than the block, and the block's overflow: hidden cut its right
+   edge off [8 Nov 2026, the stipend, then Cancel this]. A cap, so it holds for all. */
+.prowitem > :not(.listrow) { max-width: calc(100% - 32px); }
+.prowitem > :last-child:not(.listrow) { margin-bottom: 16px; }
+
+.btn.second { background: var(--surface); color: var(--ink); min-height: 50px; font-size: 1.0625rem; }
+.btn.ask { background: var(--blue); color: #ffffff; justify-content: space-between; margin-top: 4px; }
+.btn.ask svg { stroke-width: 3; }
+
+/* Category chips in a picker: natural width, a hue dot, left-aligned. */
+.chiprow.wrap .fchip { flex: 0 0 auto; }
+.fchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 2px solid var(--edge);
+  background: var(--surface);
+  font-weight: 600;
+  transition: background-color 0.15s;
+}
+.fchip.on { background: var(--sky); color: #1e1433; }
+.catdot { width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--edge); flex: none; }
+
+/* What will I have on…: the answer as a block, the working as rows under it. */
+.answer { margin-top: 18px; padding: 16px 18px; }
+.answer .ak { font-weight: 600; }
+.answer .av { font-family: var(--display); font-weight: 800; font-size: min(2.5rem, 11vw); line-height: 1.05; white-space: nowrap; }
+.answer .am { opacity: 0.9; font-size: 0.9375rem; }
+
+/* What will I have on…, as a card on Insights [8 Nov 2026]. The answer block is the
+   reveal: tap to show, tap again to hide, like a wallet card. */
+.answer.reveal { display: grid; gap: 2px; width: 100%; text-align: left; }
+.answer.reveal > span { display: block; }
+/* The chevron says the block opens the graph; it turns over when open. */
+.answer .aheadchev { display: inline-grid; vertical-align: -3px; margin-left: 6px; transition: transform 0.25s; }
+.answer .aheadchev svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.answer .aheadchev.up { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) { .answer .aheadchev { transition: none; } }
+.answer.reveal.stale .av, .answer.reveal.stale .am { opacity: 0.6; transition: opacity 0.2s; }
+/* One height transition for the details, so what sits below slides instead of
+   jumping. 0fr to 1fr animates the real height; the inner box clips while it runs. */
+.aheadmore {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 0.4s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.4s ease-out;
+}
+.aheadmore.open { grid-template-rows: 1fr; opacity: 1; }
+.aheadinner { min-height: 0; overflow: hidden; }
+.pathchart { margin-top: 16px; }
+.pathchart svg { display: block; width: 100%; height: auto; touch-action: manipulation; cursor: pointer; }
+.pathchart .pline { fill: none; stroke: var(--blue); stroke-width: 3; stroke-linejoin: round; }
+.pathchart .parea { fill: var(--blue); opacity: 0.14; }
+.pathchart .zero { stroke: var(--out); stroke-width: 1.5; stroke-dasharray: 4 4; }
+.pathchart .pcursor { stroke: var(--ink-2); stroke-width: 1.5; }
+.pathchart .pdot { fill: var(--sky); stroke: var(--edge); stroke-width: 2; }
+.pathchart .plab { fill: var(--ink-2); font-size: 11px; font-family: var(--text); }
+.pathchart .plab.strong { fill: var(--ink); font-weight: 700; font-size: 12px; }
+.pathchart .pgrid { stroke: var(--track); stroke-width: 1; }
+.pathchart .paxis { stroke: var(--ink-2); stroke-width: 1.5; }
+.pathchart .ptick { stroke: var(--ink-2); stroke-width: 1; }
+.pathchart .plow { fill: var(--surface); stroke: var(--blue); stroke-width: 2.5; }
+.pathchart .readout { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; }
+[data-theme="dark"] .pathchart .pline { stroke: #7f97ff; }
+
+.wtotal {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: calc(100% - 2 * var(--gutter));
+  min-height: 44px;
+  margin: 6px var(--gutter) 0;
+  padding: 6px 16px;
+  border-radius: 999px;
+  border: 2px solid var(--edge);
+  background: var(--surface);
+  font-weight: 600;
+}
+.wtotal b { font-family: var(--display); font-weight: 800; font-variant-numeric: tabular-nums; }
+
+/* ── charts ─────────────────────────────────────────────────────────────── */
+
+.chartbox { margin-top: 4px; }
+.chart { width: 100%; height: auto; overflow: visible; }
+.chart .grid { stroke: var(--track); stroke-width: 1.5; }
+.chart .axis { fill: var(--ink-2); font-size: 10px; font-family: var(--text); }
+.chart .axis.end { text-anchor: end; }
+.chart .axis.mid { text-anchor: middle; }
+.chart .well { fill: var(--field); }
+.chart .bar-done { fill: var(--blue); }
+.chart .bar-live { fill: var(--sky); stroke: var(--edge); stroke-width: 1.5; }
+.chart .usual { stroke: var(--ink); stroke-width: 2; stroke-dasharray: 5 4; opacity: 0.7; }
+.chart .sel { fill: var(--sky); opacity: 0.28; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 8px; font-size: 0.875rem; color: var(--ink-2); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 14px; height: 10px; border-radius: 3px; display: inline-block; }
+.legend i.done { background: var(--blue); }
+.legend i.live { background: var(--sky); border: 1.5px solid var(--edge); }
+.legend i.dash { height: 0; border-top: 2px dashed var(--ink); border-radius: 0; }
+
+/* Part-to-whole bar and the rows that name its parts. */
+.spectrum {
+  display: flex;
+  gap: 3px;
+  height: 16px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 2px solid var(--edge);
+  background: var(--field);
+  overflow: hidden;
+}
+.spectrum.tall { height: 26px; }
+.spectrum i { flex-basis: 0; border-radius: 5px; min-width: 4px; }
+
+.catlist { list-style: none; margin: 10px 0 0; padding: 0; }
+.catrow {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 0;
+  text-align: left;
+  border-bottom: 2px solid var(--track);
+}
+.catrow:disabled { opacity: 1; cursor: default; }
+.cdot { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--edge); }
+.cname { display: block; font-weight: 600; }
+.cmeta { display: block; color: var(--ink-2); font-size: 0.875rem; }
+.cval { font-weight: 700; text-align: right; white-space: nowrap; }
+.cval small { display: block; color: var(--ink-2); font-weight: 500; font-size: 0.8125rem; }
+
+/* A month as a filled bar against the other. */
+.trackrow { margin-top: 14px; }
+.trackrow .lab { display: flex; justify-content: space-between; gap: 12px; font-weight: 600; margin-bottom: 6px; }
+.trackrow .lab .muted { font-weight: 500; }
+.bar { height: 14px; border-radius: 999px; border: 2px solid var(--edge); background: var(--field); overflow: hidden; }
+.bar.tall { height: 22px; }
+.bar i { display: block; height: 100%; background: var(--blue); border-right: 2px solid var(--edge); }
+.bar i.quiet { background: var(--purple); }
+
+/* ── the ledger ─────────────────────────────────────────────────────────── */
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 0 8px 0 14px;
+  border-radius: 999px;
+  border: var(--line) solid var(--edge);
+  background: var(--surface);
+}
+.search svg { width: 20px; height: 20px; flex: none; fill: none; stroke: var(--ink-2); stroke-width: 2.2; stroke-linecap: round; }
+.search input { flex: 1; min-width: 0; border: 0; background: none; font-size: 1rem; padding: 12px 0; outline: none; }
+.search .clear { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; }
+
+/* The ledger's filters stretch to fill their line; a picker's chips do not. */
+.chiprow:not(.wrap) { margin-top: 12px; }
+.chiprow:not(.wrap) .fchip { flex: 1 1 auto; justify-content: center; }
+
+.summaryline { color: var(--ink-2); font-size: 0.9375rem; margin: 14px 0 4px; }
+
+/* The date band sticks under the condensed title while its day scrolls past. */
+.datehead {
+  position: sticky;
+  top: calc(env(safe-area-inset-top) + var(--nav-h));
+  z-index: 2;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 16px calc(-1 * var(--gutter)) 0;
+  padding: 8px var(--gutter);
+  background: var(--ground);
+  border-bottom: 2px solid var(--edge);
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: 1rem;
+}
+/* A sum of debits and credits has no single direction, so the day total is ink. */
+.datehead .total { color: var(--ink); }
+
+.txn {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 60px;
+  padding: 8px 0;
+  text-align: left;
+  border-bottom: 2px solid var(--track);
+}
+.tname { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-weight: 600; }
+.tmeta { display: block; color: var(--ink-2); font-size: 0.875rem; }
+/* Direction, as colour [rule 3]. Committed spend is told apart by weight. */
+.tamt { font-weight: 700; white-space: nowrap; }
+.tamt.debit { color: var(--out-text); }
+.tamt.credit { color: var(--good); }
+.tamt.fixed { font-weight: 500; }
+.tamt.lg { font-family: var(--display); font-weight: 800; font-size: min(2.4375rem, 12vw); }
+
+.txn-badge {
+  display: inline-grid;
+  place-items: center;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  border: 1.5px solid var(--edge);
+  background: var(--field);
+  color: var(--ink);
+}
+
+/* A category glyph: the icon in a small outlined tile, tinted by its hue, or neutral
+   for committed spend [rule 2]. */
+.glyph {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  border: 2px solid var(--edge);
+  background: var(--surface);
+}
+.glyph svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.glyph svg .fill { fill: currentColor; }
+.glyph.lg { width: 56px; height: 56px; border-radius: 16px; }
+.glyph.lg svg { width: 30px; height: 30px; }
+
+/* Pull to refresh, on Today. */
+.ptr {
   position: absolute;
-  left: 6.5px; top: 2.5px;
-  width: 6px; height: 11px;
-  border: solid var(--on-accent);
-  border-width: 0 2.5px 2.5px 0;
-  transform: rotate(45deg);
+  z-index: 5;
+  left: 50%;
+  top: calc(env(safe-area-inset-top) + 6px);
+  margin-left: -16px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: var(--line) solid var(--edge);
+  background: var(--sky);
+  display: grid;
+  place-items: center;
+}
+.ptr i { width: 14px; height: 14px; border-radius: 50%; border: 2.5px solid #1e1433; border-top-color: transparent; }
+.ptr.spin i { animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ── states ─────────────────────────────────────────────────────────────── */
+
+.empty { padding: 48px 0; text-align: center; display: grid; gap: 10px; justify-items: center; }
+.sk { border-radius: 14px; background: var(--track); animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.55; } }
+
+/* ── sign in ────────────────────────────────────────────────────────────── */
+
+.authwrap { min-height: 100%; display: grid; place-items: center; padding: var(--gutter); }
+.authcard { width: min(380px, 100%); }
+.authcard .tag { color: var(--ink-2); margin: 6px 0 18px; }
+.authcard .btn { margin-top: 22px; }
+
+/* ── motion off ─────────────────────────────────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

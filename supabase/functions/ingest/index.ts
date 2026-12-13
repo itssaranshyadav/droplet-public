@@ -20,7 +20,10 @@
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
-const ACCOUNT_NAME = Deno.env.get("ACCOUNT_NAME") ?? "Demo bank";
+// Every row the Shortcut or the app logs leaves the spending account: the one active
+// account with role = 'spending' [0043]. It was looked up by its name, which a second
+// account made fragile -- the name is a label, the role is the fact.
+const ACCOUNT_ROLE = "spending";
 
 /* CORS. Needed the moment the PWA became a caller.
    ──────────────────────────────────────────────────────────────────────────
@@ -37,6 +40,7 @@ const ACCOUNT_NAME = Deno.env.get("ACCOUNT_NAME") ?? "Demo bank";
    able to talk to this endpoint at all, and echoing a known origin costs one
    comparison. Unknown origins get no CORS header and the browser refuses,
    while non-browser callers are unaffected because they send no Origin. */
+// Your own app origins, comma-separated, in the function's ALLOWED_ORIGINS secret.
 const ALLOWED_ORIGINS = new Set(
   (Deno.env.get("ALLOWED_ORIGINS") ?? "http://localhost:5173,http://127.0.0.1:5173")
     .split(",").map((origin) => origin.trim()).filter(Boolean),
@@ -98,8 +102,10 @@ const json = (status: number, body: unknown) =>
   });
 
 // Always JSON, never an HTML error page — the Shortcut cannot parse HTML.
+// `message` is what the pay-and-log Shortcut shows when nothing is to be opened [0048]:
+// on a failure it is the only thing on screen, so it names the error.
 const fail = (status: number, error: string, extra?: Record<string, unknown>) =>
-  json(status, { ok: false, error, ...(extra ?? {}) });
+  json(status, { ok: false, error, message: `Not saved: ${error}`, ...(extra ?? {}) });
 
 // Constant-time comparison. A naive === leaks length and prefix through timing.
 // Deno exposes crypto.subtle.timingSafeEqual; where it is absent we compare SHA-256
@@ -166,7 +172,162 @@ function toPaiseAllowingZero(v: unknown): number | null {
   const paise = Math.round(v * 100);
   if (Math.abs(v * 100 - paise) > 1e-6) return null;
   if (!Number.isSafeInteger(paise) || paise < 0) return null;
+  // A ceiling, so a mistyped extra zero cannot write a figure no spending ever reaches:
+  // one crore of rupees, in paise.
+  if (paise > MAX_PAISE) return null;
   return paise;
+}
+const MAX_PAISE = 1_000_000_000;
+
+/* UPI QR codes [0048].
+   ──────────────────────────────────────────────────────────────────────────
+   The pay-and-log Shortcut scans a QR, sends its text here, and opens the link this
+   endpoint hands back. Parsing happens HERE rather than in the Shortcut for the same
+   reason the paise conversion does: one place, testable, and Shortcuts has no real
+   string handling.
+
+   A UPI QR is `upi://pay?pa=<upi id>&pn=<name>[&am=<amount>][&cu=INR][&...]`. `pa` is
+   the payee and the key a merchant is remembered by; `pn` is a display name; `am` is
+   present on a shop's bill QR and absent on a personal one.
+
+   The Google Pay link is the QR text with `upi://` replaced by `gpay://upi/`, and the
+   amount appended when the QR had none. That exact shape was tested on the phone
+   (13 Dec 2026): Google Pay opened with the payee and ₹1 filled in, and the payment
+   went through. The rest of the QR is passed through untouched rather than rebuilt,
+   so nothing a merchant's QR carries (mc, tr, tn, sign) is re-encoded or dropped. */
+const MAX_QR = 1000;
+const UPI_ID = /^[a-z0-9._-]{1,256}@[a-z0-9.-]{2,64}$/;
+const RUPEES_TEXT = /^\d{1,7}(\.\d{1,2})?$/;
+
+const MAX_RECENT_PAYEES = 12;
+const SOMEONE_NEW = "Without QR";
+const SCAN_QR = "Scan QR";
+// Paid inside another app (Zomato, Swiggy, Blinkit): log only, open nothing.
+const JUST_LOG = "Just log";
+
+// The order the Shortcut's menu has always used [ingest-contract.md].
+const MENU_ORDER = ["Food", "Commute", "Travel", "Groceries", "Shopping", "Health", "Misc"];
+
+type UpiQr = {
+  upiId: string;
+  name: string | null;
+  amountMinor: number | null; // the QR's own amount, when it carries one
+  raw: string;
+};
+
+// Exact paise from the QR's own text. `am` is already a string, so there is no reason
+// to pass it through a float at all.
+function rupeesTextToPaise(s: string): number | null {
+  if (!RUPEES_TEXT.test(s)) return null;
+  const [whole, frac = ""] = s.split(".");
+  const paise = Number(whole) * 100 + Number(frac.padEnd(2, "0"));
+  return paise > 0 && paise <= MAX_PAISE ? paise : null;
+}
+
+function paiseToRupeesText(p: number): string {
+  return `${Math.floor(p / 100)}.${String(p % 100).padStart(2, "0")}`;
+}
+
+// null: not a UPI payment QR. Throws nothing; the caller turns null into invalid_qr.
+function parseUpiQr(v: unknown): UpiQr | null {
+  if (typeof v !== "string") return null;
+  const raw = v.trim();
+  if (!raw || raw.length > MAX_QR) return null;
+  if (!/^upi:\/\/pay\?/i.test(raw)) return null;
+
+  const params = new URLSearchParams(raw.slice(raw.indexOf("?") + 1));
+  const upiId = (params.get("pa") ?? "").trim().toLowerCase();
+  if (!UPI_ID.test(upiId)) return null;
+
+  const name = (params.get("pn") ?? "").trim().slice(0, 100) || null;
+
+  // An empty `am=` is a QR with no amount. A present, malformed one is refused: guessing
+  // would put one figure in the ledger and another in Google Pay.
+  const am = (params.get("am") ?? "").trim();
+  let amountMinor: number | null = null;
+  if (am) {
+    amountMinor = rupeesTextToPaise(am);
+    if (amountMinor === null) return null;
+  }
+  return { upiId, name, amountMinor, raw };
+}
+
+// The merchant row for a scanned payee, found by UPI ID, with this payment's category
+// remembered as its default. Returns its id.
+//
+// `merchants.name` is unique, and display names are not: two friends can both be
+// "Rahul K". A new payee whose name is taken by a merchant named by hand (no UPI ID)
+// claims that row; one whose name is taken by a different UPI ID is stored under
+// "name (upi id)", so neither payee's learned category overwrites the other's.
+// deno-lint-ignore no-explicit-any
+async function rememberPayee(db: any, qr: UpiQr, categoryId: string): Promise<string> {
+  const { data: byUpi, error: e1 } = await db
+    .from("merchants").select("id").eq("upi_id", qr.upiId).maybeSingle();
+  if (e1) throw e1;
+  if (byUpi) {
+    const { error } = await db
+      .from("merchants").update({ default_category_id: categoryId }).eq("id", byUpi.id);
+    if (error) throw error;
+    return byUpi.id;
+  }
+
+  const name = qr.name ?? qr.upiId;
+  const { data: byName, error: e2 } = await db
+    .from("merchants").select("id, upi_id").eq("name", name).maybeSingle();
+  if (e2) throw e2;
+  if (byName && byName.upi_id === null) {
+    const { error } = await db
+      .from("merchants")
+      .update({ upi_id: qr.upiId, default_category_id: categoryId })
+      .eq("id", byName.id);
+    if (error) throw error;
+    return byName.id;
+  }
+
+  const finalName = byName ? `${name} (${qr.upiId})`.slice(0, 100) : name;
+  const { data: created, error: e3 } = await db
+    .from("merchants")
+    .insert({ name: finalName, upi_id: qr.upiId, default_category_id: categoryId })
+    .select("id")
+    .single();
+  if (e3) throw e3;
+  return created.id;
+}
+
+// A QR-shaped string for a payee Droplet already knows, so a picked name goes through
+// exactly the same path as a scan.
+function payeeQr(name: string, upiId: string): string {
+  return `upi://pay?pa=${upiId}&pn=${encodeURIComponent(name)}`;
+}
+
+// What the Shortcut is paying, as QR text, or null for none. A scanned `qr` wins. Otherwise
+// `who`, the name picked from the payee list: a known payee becomes its QR; Scan QR,
+// Without QR and Just log carry none. The Shortcut sends both every time, one of them
+// empty, which keeps it free of branches.
+// deno-lint-ignore no-explicit-any
+async function qrTextFor(db: any, body: Record<string, unknown>): Promise<unknown> {
+  if (body.qr !== undefined && body.qr !== null && body.qr !== "") return body.qr;
+  const who = typeof body.who === "string" ? body.who.trim() : "";
+  if (!who || who === SCAN_QR || who === SOMEONE_NEW || who === JUST_LOG) return null;
+  const { data, error } = await db
+    .from("merchants").select("name, upi_id").eq("name", who.slice(0, 100))
+    .not("upi_id", "is", null).maybeSingle();
+  if (error) throw error;
+  return data ? payeeQr(data.name, data.upi_id) : null;
+}
+
+function googlePayUrl(qr: UpiQr, amountMinor: number): string {
+  const rest = qr.raw.slice("upi://".length); // "pay?pa=..."
+  if (qr.amountMinor !== null) return "gpay://upi/" + rest;
+
+  const q = rest.indexOf("?");
+  // Drop an empty `am=` so the link carries one amount, not two.
+  const parts = rest.slice(q + 1).split("&").filter((p) => p && !/^am=/i.test(p));
+  // am before cu, the order that was tested on the phone.
+  const hasCu = parts.some((p) => /^cu=/i.test(p));
+  parts.push("am=" + paiseToRupeesText(amountMinor));
+  if (!hasCu) parts.push("cu=INR");
+  return "gpay://upi/" + rest.slice(0, q + 1) + parts.join("&");
 }
 
 Deno.serve(async (req: Request): Promise<Response> => {
@@ -214,6 +375,103 @@ Deno.serve(async (req: Request): Promise<Response> => {
     body = parsed as Record<string, unknown>;
   } catch {
     return fail(400, "invalid_json");
+  }
+
+  // The bearer token authenticated the caller; the service key authorises the write.
+  const db = createClient(
+    Deno.env.get("SUPABASE_URL")!,
+    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+    { auth: { persistSession: false } },
+  );
+
+  // ── Recent payees [0048]. Reads only. ──────────────────────────────────────
+  // "Pay someone" without a QR in hand. Google Pay can only be opened with an amount
+  // filled in when the link names a UPI ID, and the only UPI IDs Droplet knows are the
+  // ones scanned before. So the Shortcut offers the people and shops you paid most
+  // recently by QR, each carrying a QR-shaped string the rest of the flow treats exactly
+  // like a scan, plus "Without QR", which carries none and just opens Google Pay.
+  // "Scan QR" leads the list (also with no entry in qrs), so the Shortcut's first screen
+  // is this one list rather than a menu followed by a list: one tap fewer for a known
+  // payee, and a Shortcut with no menu block to build.
+  if (body.payees === true) {
+    try {
+      const { data: rows, error } = await db
+        .from("transactions")
+        .select("merchant_id, merchants!inner(name, upi_id)")
+        .not("merchants.upi_id", "is", null)
+        .order("occurred_at", { ascending: false })
+        .limit(300);
+      if (error) throw error;
+
+      const names: string[] = [];
+      const qrs: Record<string, string> = {};
+      for (const r of (rows ?? []) as { merchants: { name: string; upi_id: string } }[]) {
+        const m = r.merchants;
+        if (!m?.upi_id || m.name in qrs || m.name === SOMEONE_NEW || m.name === SCAN_QR || m.name === JUST_LOG) continue;
+        names.push(m.name);
+        qrs[m.name] = payeeQr(m.name, m.upi_id);
+        if (names.length === MAX_RECENT_PAYEES) break;
+      }
+      return json(200, { ok: true, names: [SCAN_QR, ...names, SOMEONE_NEW, JUST_LOG], qrs });
+    } catch (e) {
+      console.error("payees failed:", e instanceof Error ? e.message : String(e));
+      return fail(500, "internal");
+    }
+  }
+
+  // ── Lookup [0048]. Reads only. ─────────────────────────────────────────────
+  // What the pay-and-log Shortcut needs before it asks you anything: who the QR pays,
+  // whether the QR already fixes the amount, and the category menu with this payee's
+  // last category first. Without a QR (paying a contact by number) it is just the menu.
+  if (body.lookup === true) {
+    try {
+      let qr: UpiQr | null = null;
+      const qrText = await qrTextFor(db, body);
+      if (qrText !== null) {
+        qr = parseUpiQr(qrText);
+        if (!qr) return fail(400, "invalid_qr");
+      }
+      const { data: cats, error: cErr } = await db
+        .from("categories")
+        .select("name")
+        .eq("discretionary_allowed", true)
+        .eq("kind", "expense");
+      if (cErr) throw cErr;
+      const names = (cats ?? []).map((c: { name: string }) => c.name);
+      // Menu order first, then anything added to the table since, alphabetically.
+      let menu = [
+        ...MENU_ORDER.filter((n) => names.includes(n)),
+        ...names.filter((n) => !MENU_ORDER.includes(n)).sort(),
+      ];
+
+      let learned: string | null = null;
+      if (qr) {
+        const { data: m, error: mErr } = await db
+          .from("merchants")
+          .select("categories:default_category_id(name, discretionary_allowed)")
+          .eq("upi_id", qr.upiId)
+          .maybeSingle();
+        if (mErr) throw mErr;
+        const c = (m?.categories ?? null) as { name: string; discretionary_allowed: boolean } | null;
+        if (c && c.discretionary_allowed && menu.includes(c.name)) {
+          learned = c.name;
+          menu = [learned, ...menu.filter((n) => n !== learned)];
+        }
+      }
+
+      return json(200, {
+        ok: true,
+        payee: qr ? (qr.name ?? qr.upiId) : null,
+        upi_id: qr?.upiId ?? null,
+        // Rupees, as a number, exactly as the QR fixed it -- or null: ask for one.
+        amount: qr && qr.amountMinor !== null ? qr.amountMinor / 100 : null,
+        category: learned,
+        categories: menu,
+      });
+    } catch (e) {
+      console.error("lookup failed:", e instanceof Error ? e.message : String(e));
+      return fail(500, "internal");
+    }
   }
 
   const amountMinor = toPaise(body.amount);
@@ -273,7 +531,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     requestId = trimmed;
   }
 
-  // False means the money did not move the selected bank account. Legal on both directions
+  // False means the money did not move the spending account. Legal on both directions
   // [0014]: a debit someone else paid, where the spend is still yours; and a credit
   // handed back to you in cash, where what you are owed falls but no tracked account
   // changed. 0012 rejected the second and was wrong to -- the money arrives, it just
@@ -297,15 +555,34 @@ Deno.serve(async (req: Request): Promise<Response> => {
   if (settlesSplit && direction !== "credit") return fail(400, "settles_split_needs_credit");
 
   const merchantName = typeof body.merchant === "string" && body.merchant.trim()
-    ? body.merchant.trim()
+    ? body.merchant.trim().slice(0, 100)   // bounded: this is upserted into a unique-name table
     : null;
 
-  // The bearer token authenticated the caller; the service key authorises the write.
-  const db = createClient(
-    Deno.env.get("SUPABASE_URL")!,
-    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
-    { auth: { persistSession: false } },
-  );
+  // A scanned QR [0048]. The payee comes from it, not from `merchant`, and the response
+  // carries the Google Pay link. When the QR fixes the amount, the logged amount must be
+  // that amount: otherwise the ledger says one figure and Google Pay asks for another.
+  let qrText: unknown;
+  try {
+    qrText = await qrTextFor(db, body);
+  } catch (e) {
+    console.error("payee lookup failed:", e instanceof Error ? e.message : String(e));
+    return fail(500, "internal");
+  }
+  let qr: UpiQr | null = null;
+  if (qrText !== null) {
+    qr = parseUpiQr(qrText);
+    if (!qr) return fail(400, "invalid_qr");
+    if (direction !== "debit") return fail(400, "invalid_qr");
+    if (qr.amountMinor !== null && qr.amountMinor !== amountMinor) {
+      return fail(400, "amount_mismatch", { qr_amount: qr.amountMinor / 100 });
+    }
+  }
+  const payUrl = qr ? googlePayUrl(qr, amountMinor) : null;
+  // What the Shortcut opens next: Google Pay at the payee and amount; for Without QR,
+  // Google Pay itself, to pick them there (tested: gpay:// opens it, 13 Dec 2026); for
+  // Just log, nothing, and the Shortcut shows `message` instead.
+  const openUrl = payUrl ?? (body.who === SOMEONE_NEW ? "gpay://" : null);
+  const message = `Logged ₹${paiseToRupeesText(amountMinor)} · ${categoryName}`;
 
   try {
     // ── 3. Semantics. ───────────────────────────────────────────────────────
@@ -335,16 +612,19 @@ Deno.serve(async (req: Request): Promise<Response> => {
     const { data: account, error: acctErr } = await db
       .from("accounts")
       .select("id")
-      .eq("name", ACCOUNT_NAME)
+      .eq("role", ACCOUNT_ROLE)
+      .eq("is_active", true)
       .maybeSingle();
     if (acctErr) throw acctErr;
     if (!account) {
-      console.error("account " + ACCOUNT_NAME + " not found");
+      console.error("no active " + ACCOUNT_ROLE + " account");
       return fail(500, "internal");
     }
 
     let merchantId: string | null = null;
-    if (merchantName) {
+    if (qr) {
+      merchantId = await rememberPayee(db, qr, category.id);
+    } else if (merchantName) {
       const { data: m, error: mErr } = await db
         .from("merchants")
         .upsert({ name: merchantName }, { onConflict: "name" })
@@ -398,6 +678,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
             affects_balance: existing.affects_balance,
             category: categoryName,
             occurred_at: existing.occurred_at,
+            ...(qr ? { payee: qr.name ?? qr.upiId, pay_url: payUrl } : {}),
+            ...(openUrl ? { open_url: openUrl } : {}),
+            message,
           });
         }
       }
@@ -413,6 +696,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
       affects_balance: inserted.affects_balance,
       category: categoryName,
       occurred_at: inserted.occurred_at,
+      ...(qr ? { payee: qr.name ?? qr.upiId, pay_url: payUrl } : {}),
+      ...(openUrl ? { open_url: openUrl } : {}),
+      message,
     });
   } catch (e) {
     // Log the detail server-side, return a generic message.

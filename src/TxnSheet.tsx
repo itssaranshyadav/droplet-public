@@ -1,8 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { dmy, inrExact, istDate, istTime, mondayOf, num, weekday } from "./money";
+import { dmy, inrExact, istDate, istTime, mondayOf, num, twoDecimals, weekday } from "./money";
 import { deleteCommittedPayment, deleteTransaction, fetchPaymentCommitment,
          logTransaction, updateAmount, updateShare,
-         type GoalState, type PaymentCommitment, type Txn } from "./api";
+         type PaymentCommitment, type Txn } from "./api";
 import { settlementReceived } from "./settle";
 import { Effects, Glyph, Icon } from "./Bits";
 import Sheet from "./Sheet";
@@ -10,14 +10,16 @@ import Sheet from "./Sheet";
 /* The detail sheet is where the mechanism gets explained -- once, for the row
    you asked about, instead of nine grey paragraphs sitting permanently in the
    layout of three screens. */
-export default function TxnSheet({ t, g, onClose, onSaved }: {
-  t: Txn; g: GoalState; onClose: () => void; onSaved: () => void;
+/* `startsOn` is the Monday the usual week counts from (forecast_settings.starts_on). A
+   row dated before it is in the ledger and the bank, and in no week. */
+export default function TxnSheet({ t, startsOn, onClose, onSaved }: {
+  t: Txn; startsOn: string; onClose: () => void; onSaved: () => void;
 }) {
   const amt = num(t.amount_minor);
   const share = num(t.my_share_minor);
   const d = istDate(t.occurred_at);
-  const inHorizon = d >= g.start_date && d <= g.target_date;
-  const explanation = explain(t, inHorizon);
+  const inWeeks = d >= startsOn;
+  const explanation = explain(t, inWeeks);
 
   /* One panel at a time.
      Both disclosures could be opened at once, which put two full-width primary
@@ -65,13 +67,11 @@ export default function TxnSheet({ t, g, onClose, onSaved }: {
           sentence here wrapped the label onto its own line. */}
       <div className="srow"><span className="k">Counts toward</span>
         <span className="v">
-          {t.counts_spend && inHorizon ? `Week of ${dmy(mondayOf(d))}` : "Nothing"}
+          {t.counts_spend && inWeeks ? `Week of ${dmy(mondayOf(d))}` : "Nothing"}
         </span></div>
 
-      {/* Only the rows whose behaviour is not obvious from the four lines above.
-          An ordinary discretionary expense said "it reduces this week's allowance
-          by its full amount" under a Counts toward row that already said which
-          week -- the same fact twice, on the row you open most. */}
+      {/* Only the rows whose behaviour is not obvious from the lines above. An
+          ordinary expense would only repeat the Counts toward row. */}
       {explanation && <p className="why">{explanation}</p>}
 
       {canCorrect && panel !== "back" && (
@@ -105,7 +105,7 @@ export default function TxnSheet({ t, g, onClose, onSaved }: {
   );
 }
 
-function explain(t: Txn, inHorizon: boolean): string | null {
+function explain(t: Txn, inWeeks: boolean): string | null {
   if (t.is_transfer) {
     return "Transfer between your own accounts. Money moved, nothing spent — so it "
       + "is out of every spend total.";
@@ -116,16 +116,16 @@ function explain(t: Txn, inHorizon: boolean): string | null {
     // hand [income-link-fix], never "posted itself".
     return t.direction === "credit"
       ? "Linked income. Recorded by hand against its own recurring rule — "
-        + "income never auto-posts, only committed spend does. It was already "
-        + "assumed to arrive, so logging it never touches your allowance."
+        + "income never auto-posts, only committed spend does. It isn't spending, "
+        + "so it's in no week."
       : "Committed. It carries a schedule link"
         + (t.source === "autopost" ? " and posted itself on its due date. " : ". ")
-        + "Subtracted before the baseline was worked out, so it never reduces your "
-        + "allowance.";
+        + "Bills and one-offs are kept out of your usual week, so one big payment "
+        + "can't make every week after it look expensive.";
   }
   if (!t.affects_balance) {
     return "Someone else paid. Nothing left your account. The share was still yours "
-      + "to eat, so it comes off this week's allowance in full.";
+      + "to eat, so it counts toward this week in full.";
   }
   if (t.direction === "debit" && num(t.my_share_minor) === 0) {
     return "Settling up. Money moved, none of it spending. What it covered was "
@@ -140,9 +140,8 @@ function explain(t: Txn, inHorizon: boolean): string | null {
         + "and raises what is left.";
     }
     if (t.refund_of) {
-      return "Refund of a committed expense. That money was never charged to your "
-        + "allowance, so returning it doesn't raise one — it just isn't netted "
-        + "against spend.";
+      return "Refund of a committed expense. That money was never in a week, so "
+        + "returning it isn't netted against one.";
     }
     return t.settles_split
       ? "A settlement — someone squaring up what they owed you. Reduces what "
@@ -150,9 +149,9 @@ function explain(t: Txn, inHorizon: boolean): string | null {
       : "Money in — a stipend, gift, or reimbursement, not a settlement. It "
         + "doesn't reduce spend, and it doesn't move what you're owed either.";
   }
-  if (!inHorizon) {
-    return "Discretionary, but dated outside the goal's horizon. It sits in your "
-      + "balance and touches no allowance.";
+  if (!inWeeks) {
+    return "Dated before your usual week starts counting, so it's in your balance "
+      + "and in no week.";
   }
   // The ordinary case explains nothing the rows above have not already said.
   return null;
@@ -230,8 +229,8 @@ function Correct({ t, onSaved, onGone }: {
 
   const a = Number(amount);
   const v = tracks ? a : Number(value);
-  const amountOk = amount.trim() !== "" && Number.isFinite(a) && a >= 0;
-  const shareOk = tracks || (value.trim() !== "" && Number.isFinite(v) && v >= 0);
+  const amountOk = twoDecimals(amount) && Number.isFinite(a) && a >= 0;
+  const shareOk = tracks || (twoDecimals(value) && Number.isFinite(v) && v >= 0);
   const valid = amountOk && shareOk;
   // What the share will actually become, which is not always what is typed.
   const effectiveShare = valid && v > a ? a : v;
@@ -292,9 +291,9 @@ function Correct({ t, onSaved, onGone }: {
         <p className="sub">
           {t.direction === "credit"
             ? "Linked income, so your share follows the amount. Either way it "
-              + "never touches your allowance — only your balance."
-            : "Committed, so your share follows the amount. Either way it never "
-              + "touches your allowance — only your balance."}
+              + "is in no week — only your balance."
+            : "Committed, so your share follows the amount. Either way it is in "
+              + "no week — only your balance."}
         </p>
       )}
       {clamped && (
@@ -330,35 +329,25 @@ function Correct({ t, onSaved, onGone }: {
               ? " Income never auto-posts, so nothing was freed by logging this — "
                 + "deleting it just puts the occurrence back as unreceived in Income."
               : t.recurring_rule_id
-                ? " Its schedule has moved on, so it will not post again. The "
-                  + "allowance is not told: if this payment never happened, that "
-                  + "needs a baseline change."
+                ? " Its schedule has moved on, so it will not post again."
                 : "")}
           </p>
           {commitment === undefined && <p className="sub">Checking what this belongs to…</p>}
           {commitment === "failed" && (
             <p className="foot err">
               Could not check what this belongs to. Deleting it now will put the
-              commitment back on the pending list and leave the allowance as it is.
+              commitment back on the pending list.
             </p>
           )}
           {choosing && found ? (
             <>
               <p className="sub">
-                This is the payment for “{found.name}”. Deleting it alone would
-                leave that marked paid and your allowance still down for it.
+                This is the payment for “{found.name}”. Is it still owed?
               </p>
               <button type="button" className="btn quiet" disabled={busy}
                       onClick={() => remove(true)}>
                 {busy ? "Deleting…" : "Delete and cancel it"}
               </button>
-              <p className="sub">
-                {found.withinHorizon
-                  ? `Gives ${inrExact(found.heldMinor)} back — weekly baseline `
-                    + `${inrExact(found.oldBaseline)} → ${inrExact(found.newBaseline)}.`
-                  : "Nothing to give back to the allowance: it is past the goal date, or "
-                    + "none is left to spread it over."}
-              </p>
               {keepable ? (
                 <button type="button" className="btn second" disabled={busy}
                         onClick={() => remove(false)}>
@@ -406,9 +395,8 @@ function Correct({ t, onSaved, onGone }: {
    Netting a debt inside Splitwise is not a settlement this sheet can record --
    no money moved, so there is no row to write, and writing one would take the
    debt off the DERIVED position while the confirmed reading stayed put,
-   manufacturing a gap on Plan that no transaction explains. That is the signal
-   the check exists to give. Netting belongs on Credits, or better, in the
-   Splitwise reading on Plan.
+   manufacturing a gap that no transaction explains. That is the signal the check
+   exists to give. Netting belongs in the Splitwise reading, on its wallet card.
 
    Cash is gone from the interface everywhere [0014 stands in the schema]: no
    settlement is taken in cash, and an option nobody picks is only a way to
@@ -467,7 +455,7 @@ function PaidBack({ t, owed, onSaved }: { t: Txn; owed: number; onSaved: () => v
 
       <Effects rows={[
         { k: "Bank balance", v: "Rises" },
-        { k: "This week's allowance", v: "No change" },
+        { k: "This week's spending", v: "No change" },
         { k: "What you're owed", v: "Falls" },
       ]} />
       <p className="foot">Part of it is fine.</p>

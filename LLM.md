@@ -1,39 +1,43 @@
 # Droplet — public implementation context
 
-This copy contains the current application logic through migration 0042. It is single-user, single-account, INR, and a static PWA with Supabase/PostgreSQL as the source of truth. Public seed and preview fixtures are invented examples; no figures are a live balance or bill.
+This copy contains the current application logic through migration 0048. It is single-user, INR, iOS-only (an iPhone Shortcut plus a Home Screen PWA), with Supabase/PostgreSQL as the source of truth. Public seed and preview fixtures are invented examples; no figure is a live balance, bill or payee.
 
 ## Privacy boundary
 
-Copy executable behavior, never production data. Keep real environment files, linked Supabase state, backups, exports, screenshots, deployment identities, and personal change histories outside this repository. Use independent synthetic examples for new tests and previews. The source project's history must never be merged or pushed here. Personal data backfills in migrations 0035 and 0037 are replaced with explicit settings in the synthetic seed.
+Copy executable behavior, never production data. Keep real environment files, linked Supabase state, backups, exports, screenshots, deployment identities, project refs, app origins and personal change histories outside this repository. Use independent synthetic examples for new tests and previews. The source project's history must never be merged or pushed here. Personal backfills in migrations (0035, 0037, 0045, 0047) are replaced with comments, and the synthetic seed carries example rows instead.
 
 ## Accounting invariants
 
 - Store money as bigint paise. Parse typed rupees exactly, reject excess precision, and validate monetary fields at the API boundary.
 - Link columns decide whether an expense is committed. A category never decides it. Shortcut entries are discretionary, enforced by the database.
-- Committed expenses never reduce weekly discretionary allowance a second time. Transfers never enter spending totals.
+- Committed spend is never part of a usual week. Transfers never enter spending totals.
 - amount_minor records account movement; my_share_minor records the user's expense. Friend-paid rows and settlement flags distinguish bank movement from shared debt.
-- Use IST for all date boundaries. Direct database writes need an explicit +05:30 offset; the ingest endpoint also accepts naive IST by contract.
-- The server's v_txn_feed.counts_spend is the canonical classification. Refunds net only against discretionary parents. Clients add already-classified rows.
-- The allowance identity lives in v_goal_state. Drift sums elapsed weeks, including underspending, and never uses a maximum or resets weekly. Partial boundary weeks are prorated. Reconciliation never changes allowance.
+- Use IST for every date boundary. Direct database writes need an explicit +05:30 offset; the ingest endpoint also accepts naive IST by contract.
+- v_txn_feed.counts_spend is the canonical classification. Refunds net only against discretionary parents. Clients add already-classified rows.
+- The current week is never in its own forecast.
 
 ## Current behavior
 
-Today shows weekly allowance and commitments; Insights combines analytics, the transaction ledger, bank reconciliation, and Splitwise position. Position.tsx replaces the former PlanTab. The interface supports light/dark appearance, sheets, accessible touch targets, and larger text. Do not restore the removed landing projection as a headline figure.
+**The weekly forecast [0043].** v_spend_forecast, one row: the usual week is a weighted average of complete weeks since forecast_settings.starts_on, each older week counting `decay` (0.70) as much as the one after it, quiet weeks included. Today shows what is left of it this week and a per-day limit: what was left that morning shared over the days still to come. start_fresh_forecast() restarts counting from this Monday and carries the current figure until one full week has been lived. Do not reimplement the forecast in the client.
 
-Recurring debit rules auto-post. Scheduled one-offs post only when paid by hand. Commitment pots are ceilings drawn down by individual payments. A shared committed expense reserves the user's share while preserving the actual bank movement. Scheduled amount revisions, cancellation, and payment deletion maintain their linked commitment and baseline history through the database RPCs. Overdue planned items remain visible.
+**Accounts [0043].** accounts.role is `spending` or `savings`, one active row each; everything that needs "the" account finds it by role. transfer_to_savings writes two legs sharing a transfer_group_id; savings_money_in writes one credit. balance_on and balance_path [0044] project the spending account only.
 
-Income can follow a last-working-day schedule, with an optional expected time. balance_on projects bank position on a requested date using commitments, income still due, and the observed spending rate.
+**The goal is removed from the app [0043].** Its tables, views and the functions that move its baseline stay so history survives and the regression suite passes; nothing in src/ reads them.
 
-Splitwise position starts from a confirmed reading and includes later rows and correction/deletion adjustments. A reading absorbs everything the database already knew, including backdated rows. save_splitwise_reading parses the typed figure, re-reads the derivation, and stamps the reading with the server clock in one transaction. The phone supplies only the figure.
+**Screens.** Two tabs, Today and Insights. Balances live in a wallet above Insights that opens with a pull from the top. Insights leads with a card answering what the bank will hold on a chosen date, with a graph from balance_path. Theme is System, Light or Dark per device.
 
-The ingest endpoint accepts the Shortcut token or a verified signed-in session, validates amounts and dates, and supports idempotency via request_id. Never put the service key in a VITE_ variable. Financial data is not cached in localStorage; session tokens are the exception.
+**Commitments.** Recurring debit rules auto-post at their own expected_time [0047]. Scheduled items and one-offs post only when paid by hand; repeating ones come from planned_series [0045], extended 90 days ahead daily, and can be stopped. add_committed_expense writes a one-off atomically [0046]. Pots are ceilings drawn down by payments. Scheduled amount revisions, cancellation and payment deletion keep their commitment consistent through database RPCs.
+
+**Pay and log [0048].** The iPhone Shortcut "Pay" opens on a list from /ingest `{payees: true}`: Scan QR, payees scanned before, Without QR, Just log. `{lookup: true, who, qr}` returns the payee, a QR's own amount and the category menu with the payee's last category first. The log request takes `who` and `qr` and returns `open_url` (a `gpay://upi/pay?...` link, or `gpay://`) or a `message`. merchants.upi_id is the payee key and default_category_id what was learned. The row is written before the UPI PIN, so a cancelled payment leaves a row to delete. Build steps are in docs/ingest-contract.md.
+
+**Splitwise.** The position is a confirmed reading plus later rows and their edit/deletion adjustments. save_splitwise_reading parses the typed figure, re-reads the derivation and stamps the reading with the server clock in one transaction.
+
+**Ingest.** Accepts the Shortcut token or a verified signed-in session, validates amounts and dates, supports idempotency via request_id, and answers CORS only for the origins in its ALLOWED_ORIGINS secret. Never put the service key in a VITE_ variable. Financial data is not cached in localStorage; session tokens and the theme choice are the exceptions.
 
 ## Validation and operation
 
-Use npm ci and npm run build. Static suites: scripts/totals-test.mjs, occurred-at-offset-test.mjs, ingest-date-test.mjs, and reading-clock-test.mjs. Browser suites use preview.html with synthetic data; CI installs Chromium and runs a11y.mjs. session-test.mjs uses mocked sessions and defaults to the inert example project; set SUPABASE_PROJECT_REF to match a separate test environment if needed.
+Use npm ci and npm run build. Static suites: scripts/totals-test.mjs, occurred-at-offset-test.mjs, ingest-date-test.mjs and reading-clock-test.mjs. Browser suites use preview.html with synthetic data; CI installs Chromium and runs a11y.mjs. session-test.mjs uses mocked sessions and defaults to an inert example project; set SUPABASE_PROJECT_REF for a separate test environment.
 
-Run the SQL regression suite only on a disposable database rebuilt from the public migrations and seed. It rolls back its fixture changes. It remains manual; do not wire private database credentials into CI. ingest-test.mjs requires an explicit INGEST_URL and may insert rows into that test endpoint. restore-test.mjs requires private local backup CSVs; never commit them.
+Run the SQL regression suite (and supabase/tests/position-walk.sql) only on a disposable database rebuilt from the public migrations and seed. They roll back their fixture changes and stay manual; do not wire database credentials into CI. ingest-test.mjs requires INGEST_URL and INGEST_TOKEN for your own test endpoint and may insert rows there. restore-test.mjs requires private local backup CSVs; never commit them.
 
-The existing SQL utilities are manual administrative operations, not migrations. Review their inputs and use only a disposable or explicitly intended database. Legacy PRD/build-order notes describe the earlier design; this file, current code, migrations, and regressions define the implementation.
-
-The ingest Edge Function defaults to the synthetic `Demo bank` account. Set its `ACCOUNT_NAME` environment variable when choosing another account, and set `ALLOWED_ORIGINS` to a comma-separated list of your own app origins. `INGEST_TEST_ORIGIN` selects the origin exercised by the optional ingest integration test.
+The SQL utilities in scripts/ are manual administrative operations from the goal era, not migrations; the goal is gone, so treat them as history. Legacy PRD and build-order notes describe the earlier design; this file, current code, migrations and the regression suite define the implementation.

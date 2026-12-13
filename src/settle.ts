@@ -75,8 +75,8 @@ export type SettleWay = "bank";
 
    The position RISES by the full amount, which reads backwards and is not. What you
    are owed is one net figure across everyone; a debt sits inside it as a negative, and
-   clearing it removes the negative. In a round example, owe someone 1,000 while
-   others owe you 5,000 and the net is 4,000; paying the debt raises the net to 5,000.
+   clearing it removes the negative. Owe A 1,000 while others owe you 5,000 and the net
+   is 4,000; pay A and the net is 5,000, because you now owe nobody.
 
    It only lands correctly when the bill that created the debt was logged here. If it
    only ever existed in the Splitwise app there is no negative to cancel, and this
@@ -102,7 +102,7 @@ export const SETTLE: Record<SettleWay,
     note: "Settled up, received",
     effects: [
       { k: "Bank balance", v: "Rises" },
-      { k: "This week's allowance", v: "No change" },
+      { k: "This week's spending", v: "No change" },
       { k: "What you're owed", v: "Falls" },
     ],
   },
@@ -115,7 +115,7 @@ export const SETTLE_PAID: Record<SettlePaidWay,
     note: "Settled up, paid",
     effects: [
       { k: "Bank balance", v: "Falls by the full amount" },
-      { k: "This week's allowance", v: "No change" },
+      { k: "This week's spending", v: "No change" },
       { k: "What you're owed", v: "Rises by the full amount" },
     ],
   },

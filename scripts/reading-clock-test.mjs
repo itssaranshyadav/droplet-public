@@ -18,8 +18,11 @@
 
 import { readFileSync } from "node:fs";
 
-const api = readFileSync("src/api.ts", "utf8");
-const position = readFileSync("src/Position.tsx", "utf8");
+// Line endings normalised: a Windows checkout is CRLF and the function end is found by "\n}\n".
+const read = (f) => readFileSync(f, "utf8").replace(/\r\n/g, "\n");
+const api = read("src/api.ts");
+// The Splitwise sheet moved out of Position.tsx with the wallet [0043].
+const position = read("src/AccountSheets.tsx");
 
 // The body of saveSplitwise: from its signature to the closing brace at column 0.
 const start = api.indexOf("export async function saveSplitwise");

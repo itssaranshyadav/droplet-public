@@ -9,28 +9,28 @@ So I built Droplet, a way to track where money goes and make sure I don't go bro
 ## How I Made It
 
 **The Simple Version:**
-- iPhone Shortcut: Log expense in 10 seconds (no time to think, just tap)
+- iPhone Shortcut on the Action Button: pay and log in one go (scan a UPI QR, Google Pay opens with the amount filled in, the expense is already saved)
 - Backend (Postgres + Supabase): Stores money numbers, does math
-- React Web App (I didn't mac at that time, Xcode requires mac only): Shows me how much I can still spend this week
+- React Web App (I didn't mac at that time, Xcode requires mac only): Shows me how much of a usual week I have left
 
 **The Complicated Version:**
-- 42 database migrations (turns out keeping check on money is hard while trying to figure out BLR)
+- 48 database migrations (turns out keeping check on money is hard while trying to figure out BLR)
 - Database regression assertions and automated frontend checks (to make sure math doesn't lie)
 - Splits bills with friends (because real life is messy, and it's complicated when you have 15 of them, and you keep on making new friends)
 - Auto-posts rent every month (so I don't "forget" it exists, and why do it yourself, full on automation)
 
 ## What It Does
 
-1. **You spend money** → Log it from phone (takes 5 seconds)
-2. **System calculates** → How much allowance left this week?
-3. **Shows you a number** → This week you can spend ₹X
+1. **You spend money** → Press the Action Button, scan the QR, enter your PIN in Google Pay. Logged.
+2. **System calculates** → What does a usual week cost me? (recent weeks count more)
+3. **Shows you a number** → ₹X of a usual week left
 4. **You decide** → Coffee today or coffee tomorrow?
 
 ## The Stack
 
 - **Frontend**: React (runs on web)
 - **Backend**: PostgreSQL + Supabase (database does the hard math, google sheets are for children)
-- **Mobile**: iPhone Shortcut (10 seconds, no friction)
+- **Mobile**: iPhone Shortcut + Google Pay (UPI). **iOS only.**
 - **Magic**: pg_cron inside database (rent posts itself)
 
 ## Why It's Not Simple
@@ -41,11 +41,26 @@ Money is dumb simple until it isn't. Then you hit:
 - What counts as "spent"?
 - Does overspending this week ruin next week?
 
-So the code got 42 migrations and regression checks to handle that. But the app stays dumb-simple: log, check balance, done.
+So the code got 48 migrations and regression checks to handle that. But the app stays dumb-simple: log, check balance, done.
+
+## iOS only
+
+Droplet is built for one iPhone. Logging goes through an iOS Shortcut on the Action Button, and the app is a PWA added to the Home Screen. Nothing here targets Android.
+
+## The Pay Shortcut
+
+My bank sends no email and no reliable SMS for UPI payments, and iOS won't let a Shortcut read Google Pay's notifications, so nothing can be read after paying. So logging happens just before paying instead. Press the Action Button and pick from one list:
+
+- **Scan QR**: scan, type the amount (pre-filled if the shop's QR has one), pick a category (the payee's last one is on top). Droplet saves it and opens Google Pay with the payee and amount filled in. You enter your PIN.
+- **Someone paid before**: same, without scanning.
+- **Without QR**: saves it and opens Google Pay to pick the person.
+- **Just log**: for payments inside Zomato, Swiggy and the like. Saves it, opens nothing.
+
+The server does the thinking (QR parsing, the Google Pay link, learned categories), so the Shortcut stays about 26 lines. Shortcuts can't be installed from a file without a Mac, so it's built by hand: step by step in `docs/ingest-contract.md`. A payment cancelled in Google Pay leaves a row to delete, because Google Pay doesn't tell the Shortcut.
 
 ## Current logic
 
-The public code includes the current Today and Insights screens, commitment pots, editable scheduled payments, shared committed expenses, payment deletion and cancellation, last-working-day income schedules, bank projections, and server-stamped Splitwise readings.
+The public code includes the Today screen (what's left of a usual week, day by day), Insights (a forecast card for what the bank will hold on any date, weeks and months, the ledger), a wallet of balances behind a pull-down (bank, savings, Splitwise), transfers to savings, repeating scheduled items, commitment pots, editable scheduled payments, shared committed expenses, payment deletion and cancellation, last-working-day income schedules, server-stamped Splitwise readings, and the pay-and-log endpoints. The old savings goal is gone from the screens; its tables stay for history.
 
 This is a public reference copy. Seed data and preview transactions are synthetic. Bring your own Supabase project; production credentials, backups, personal exports, and deployment settings stay private.
 
@@ -77,4 +92,4 @@ See `LLM.md` for the current behavior and `docs/` for the earlier design.
 
 MIT
 
-The ingest Edge Function defaults to the synthetic `Demo bank` account. Set its `ACCOUNT_NAME` environment variable when choosing another account, and set `ALLOWED_ORIGINS` to a comma-separated list of your own app origins. `INGEST_TEST_ORIGIN` selects the origin exercised by the optional ingest integration test.
+The ingest Edge Function writes to the account whose `role` is `spending` (the seed's `Demo bank`). Set its `ALLOWED_ORIGINS` secret to a comma-separated list of your own app origins, and `INGEST_TOKEN` to a long random secret that only your Shortcut holds. `INGEST_URL` and `INGEST_TEST_ORIGIN` point the optional ingest integration test at your own test project.

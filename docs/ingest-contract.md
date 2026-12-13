@@ -73,7 +73,7 @@ For "someone else paid", send **your share as the amount**. Their total is Split
 business, not this endpoint's.
 
 No `account` field: with one account, resolve `account_id` server-side by looking up
-the `ACCOUNT_NAME` setting (default `Demo bank`). That removes a menu from the Shortcut and a whole class of error.
+the account whose `role` is `spending`. That removes a menu from the Shortcut and a whole class of error.
 
 No `external_id` field, but an optional `request_id`. The Shortcut may send a string of
 up to 64 characters; the endpoint stores it as `external_id`, which rides the existing
@@ -197,3 +197,119 @@ re-log. Pick one before day one.
 Two things to test on the phone in five minutes each, and not to design around until
 they are: whether a Shortcut presenting a menu can run without unlocking, and whether
 the hidden `<input type="checkbox" switch>` haptic trick still fires on iOS 26.
+
+## Pay and log: UPI QR [0048]
+
+A second Shortcut, on the Action Button, makes logging part of paying: it scans a UPI QR,
+logs the payment here, then opens Google Pay with the payee and amount already filled in.
+You enter your UPI PIN in Google Pay. Tested on the phone on 13 Dec 2026 with a ₹1
+payment to a friend's personal QR: Google Pay opened with name and amount filled, and
+the payment went through.
+
+Why at payment time: the bank sends no email and no reliable SMS for UPI debits, and iOS does
+not let a Shortcut read another app's notifications, so there is nothing to read after
+the fact. Logging is the step before the PIN instead.
+
+### Lookup (reads only)
+
+```jsonc
+{ "lookup": true, "qr": "upi://pay?pa=shop@ybl&pn=Shop&am=120.50" }   // qr optional
+```
+
+```jsonc
+{ "ok": true, "payee": "Shop", "upi_id": "shop@ybl",
+  "amount": 120.5,          // rupees the QR fixes, or null: ask for one
+  "category": "Groceries",  // this payee's last category, or null
+  "categories": ["Groceries", "Food", "Commute", "Travel", "Shopping", "Health", "Misc"] }
+```
+
+`categories` is the discretionary menu in the usual order with the learned category moved
+first, so the Shortcut shows a menu every time and the likely answer is the top row.
+Without `qr` it is just the menu (`payee`, `amount`, `category` null).
+
+### Log
+
+The ordinary request plus `qr`, the scanned text unchanged. The payee comes from the QR
+(`pa` is the key, `pn` the display name) and `merchant` is ignored. The row is written
+exactly as any Shortcut row: discretionary, `source = 'shortcut'`. The payee's
+`merchants.default_category_id` becomes this payment's category. The response adds:
+
+```jsonc
+{ "payee": "Shop", "pay_url": "gpay://upi/pay?pa=shop@ybl&pn=Shop&am=120.50" }
+```
+
+`pay_url` is the QR text with `upi://` replaced by `gpay://upi/`, and `&am=<amount>&cu=INR`
+appended when the QR had no amount (an empty `am=` is dropped first; an existing `cu` is
+kept). Nothing else in the QR is re-encoded or removed.
+
+| Status | `error` | When |
+|---|---|---|
+| 400 | `invalid_qr` | Not `upi://pay?…`, no valid `pa`, a malformed `am`, over 1,000 characters, or on a credit |
+| 400 | `amount_mismatch` | The QR fixes an amount and `amount` differs. Carries `qr_amount`. |
+
+**The row is logged before you pay.** Google Pay does not report back. If a payment fails
+or you back out, delete the row in the app.
+
+### `who`, `open_url` and `message`
+
+Lookup and log both take `who`, the name picked from the payee list, beside `qr`. A
+non-empty `qr` wins; otherwise a known payee's name stands for its QR, and `Scan QR`,
+`Without QR` and `Just log` stand for none. The Shortcut sends both every time, one
+empty, which is what keeps it free of branches.
+
+A successful log also returns `open_url` — the Google Pay link for a QR or known payee,
+`gpay://` for `Without QR` (opens Google Pay to pick them there; tested 13 Dec 2026),
+absent for `Just log` — and `message`, "Logged ₹450.00 · Food". Every failure carries
+`message` too, "Not saved: <error>", so the Shortcut's last step is: open `open_url` if
+there is one, otherwise show `message`.
+
+### Recent payees (reads only)
+
+```jsonc
+{ "payees": true }
+```
+
+```jsonc
+{ "ok": true,
+  "names": ["Scan QR", "Asha R", "Corner Cafe", "Without QR", "Just log"],
+  "qrs": { "Asha R": "upi://pay?pa=asha.r@okexample&pn=Asha%20R", "Corner Cafe": "upi://pay?pa=…" } }
+```
+
+`Scan QR`, then up to 12 payees, most recently paid first, from merchants with a UPI ID,
+then `Without QR`, then `Just log`. None of those three has an entry in `qrs`. `Just log`
+is for a payment made inside another app (Zomato, Swiggy, Blinkit): it logs and opens
+nothing. The list is
+the Shortcut's first screen, so a known payee is one tap. Each `qrs` value is shaped like a scanned QR,
+so the rest of the flow treats a picked payee exactly like a scan and Google Pay opens with
+the amount filled in. Google Pay can only fill in an amount when the link names a UPI ID,
+and the only UPI IDs Droplet knows are the ones scanned before: someone never scanned is
+`Without QR`, and Google Pay opens without them.
+
+### Building the Shortcut
+
+The iPhone has one Action Button, so one Shortcut, **Pay**, covers every payment. Every
+payment is Google Pay for now (13 Dec 2026); every path but `Just log` ends there. How you
+pay comes first, then amount, then category: a payee known before the category list is
+what lets its last category sit on top, and a bill QR's amount arrives pre-typed. The
+Shortcut is kept short on purpose: everything that can be decided on the server is
+(13 Dec 2026), because a Shortcut cannot be installed from Windows and
+every box is built by hand.
+
+Copy the URL and `Authorization` header by duplicating the old logging Shortcut's Get
+Contents of URL twice.
+
+1. **Get Contents of URL** — POST, JSON `payees` (Boolean, true).
+2. **Get Dictionary Value** `names` in Contents of URL → **Choose from List** →
+   **Set Variable** `Who`.
+3. **If** `Who` is `Scan QR`: **Scan QR or Barcode**, **Set Variable** `QR`. **End If**.
+4. **Get Contents of URL** — POST, JSON `lookup` (Boolean, true), `who` (Text, `Who`),
+   `qr` (Text, `QR`). **Set Variable** `Lookup`.
+5. **Get Dictionary Value** `amount` in `Lookup` → **Ask for Number** (decimals on,
+   Default Answer: Dictionary Value) → **Set Variable** `Amount`.
+6. **Get Dictionary Value** `categories` in `Lookup` → **Choose from List** →
+   **Set Variable** `Category`.
+7. **Get Contents of URL** — POST, JSON `amount` (Number, `Amount`), `category` (Text,
+   `Category`), `who` (Text, `Who`), `qr` (Text, `QR`). **Set Variable** `Result`.
+8. **Get Dictionary Value** `open_url` in `Result`. **If** it has any value: **Open URLs**.
+   **Otherwise**: **Get Dictionary Value** `message` in `Result`, **Show Notification**.
+   **End If**.

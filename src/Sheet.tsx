@@ -33,6 +33,7 @@ export default function Sheet({ title, subtitle, onClose, children, labelledBy }
   labelledBy?: string;
 }) {
   const sheet = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
   const opener = useRef<Element | null>(null);
   const [drag, setDrag] = useState(0);
 
@@ -73,24 +74,15 @@ export default function Sheet({ title, subtitle, onClose, children, labelledBy }
      long detail sheet still scrolls normally.
 
      And it engages only once the gesture has proved itself vertical. The
-     version before this read dy alone, so a horizontal swipe across the
-     category carousel in the Add sheet -- which no thumb performs without some
-     vertical wobble -- dragged the sheet down under the finger and dismissed it
-     if the wobble reached 110px. The axis is decided once, on the first move
-     that travels far enough to have a direction, and held for the rest of the
-     gesture: deciding per-move lets a diagonal swipe flip between scrolling the
-     row and dragging the sheet.
-
-     `.chiprow` also sets touch-action: pan-x, which stops the browser's own
-     scroller from fighting this, but touch-action cannot prevent a React
-     handler from seeing the same touches -- so the lock has to live here too. */
+     browser's panning is restricted in CSS, but this handler still sees
+     horizontal swipes. Pick the axis once and hold it for the rest of the
+     gesture so a sideways swipe with vertical wobble cannot dismiss the sheet. */
   const start = useRef<{ x: number; y: number } | null>(null);
   const axis = useRef<null | "x" | "y">(null);
   function onTouchStart(e: React.TouchEvent) {
-    axis.current = null;
-    start.current = (sheet.current?.scrollTop ?? 0) <= 0
-      ? { x: e.touches[0].clientX, y: e.touches[0].clientY }
-      : null;
+    resetDrag();
+    if (e.touches.length !== 1 || (scroller.current?.scrollTop ?? 0) > 0) return;
+    start.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
   }
   function onTouchMove(e: React.TouchEvent) {
     if (start.current === null) return;
@@ -106,6 +98,9 @@ export default function Sheet({ title, subtitle, onClose, children, labelledBy }
   }
   function onTouchEnd() {
     if (drag > 110) onClose();
+    resetDrag();
+  }
+  function resetDrag() {
     setDrag(0);
     start.current = null;
     axis.current = null;
@@ -129,8 +124,9 @@ export default function Sheet({ title, subtitle, onClose, children, labelledBy }
         onTouchStart={onTouchStart}
         onTouchMove={onTouchMove}
         onTouchEnd={onTouchEnd}
+        onTouchCancel={resetDrag}
       >
-        <div className="inner">
+        <div className="inner" ref={scroller}>
           <div className="grab" aria-hidden="true" />
           {/* A visible way out, as the reference draws it. Dragging down, the scrim
               and Escape all still close the sheet; this is the one a screen reader

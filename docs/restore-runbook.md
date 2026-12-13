@@ -13,7 +13,7 @@ since the last successful run. Check `backups/` on GitHub for the most recent
 
 ## What the backup contains
 
-`scripts/export.sh` writes fourteen CSVs, one per table, into `backups/`. That is all of
+`scripts/export.sh` writes sixteen CSVs, one per table, into `backups/`. That is all of
 the data and none of the structure:
 
 | In the backup | Not in the backup | Where it actually lives |
@@ -127,8 +127,9 @@ where table_schema = 'public' and table_name = 'accounts';
 
 If they ever diverge, list the columns explicitly in the `\copy` instead.
 
-**Several CSVs are legitimately empty.** `merchants`, `budgets` and
-`balance_reconciliations` normally hold no rows, and PostgREST returns a bare CRLF for
+**Several CSVs can be legitimately empty.** `budgets` and `balance_reconciliations`
+often hold no rows, and neither does `merchants` until the pay-and-log Shortcut [0048]
+has learned a payee. PostgREST returns a bare CRLF for
 an empty result — no header, no data. `\copy` on one of those does nothing useful and
 may error. Check before loading and skip the empty ones:
 
@@ -152,6 +153,7 @@ the dashboard:
 \copy public.assets               from 'backups/assets.csv'               with (format csv, header)
 \copy public.asset_snapshots      from 'backups/asset_snapshots.csv'      with (format csv, header)
 \copy public.recurring_rules      from 'backups/recurring_rules.csv'      with (format csv, header)
+\copy public.planned_series       from 'backups/planned_series.csv'       with (format csv, header)
 \copy public.planned_transactions from 'backups/planned_transactions.csv' with (format csv, header)
 \copy public.goals                from 'backups/goals.csv'                with (format csv, header)
 \copy public.goal_changes         from 'backups/goal_changes.csv'         with (format csv, header)
@@ -200,6 +202,7 @@ Then verify every count against the CSVs:
 select 'transactions' t, count(*) from transactions
 union all select 'categories', count(*) from categories
 union all select 'recurring_rules', count(*) from recurring_rules
+union all select 'planned_series', count(*) from planned_series
 union all select 'planned_transactions', count(*) from planned_transactions
 union all select 'goals', count(*) from goals
 union all select 'goal_changes', count(*) from goal_changes;

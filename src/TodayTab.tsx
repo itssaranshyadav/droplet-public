@@ -1,304 +1,165 @@
-import { addDays, dm, dmy, inr, inrExact, istDate, num, weekday } from "./money";
-import type { DriftRow, GoalState, Txn } from "./api";
+import { addDays, inr, istDate, num } from "./money";
+import type { SpendForecast, Txn, WeekAhead } from "./api";
 import { signedMinor } from "./totals";
 import { WeekStrip, type DayPoint } from "./Chart";
-import { Card, Icon, SectionHead } from "./Bits";
+import { Icon, SectionHead } from "./Bits";
 
 /* Today.
    ──────────────────────────────────────────────────────────────────────────
-   Leads with the one number that governs the next decision: what is left of
-   today. The week sits immediately underneath as a strip, so both figures are
-   above the fold and only the emphasis is being chosen.
+   One question: how much of a usual week is left. The usual week, what has been
+   spent and what is left are all v_spend_forecast's [0043]; nothing here recomputes
+   them, so this screen and the view can never disagree.
 
-   Below the strip are the two things you came to do. "Where it's going" and
-   "Latest" used to sit here as doorways into the other tabs; they are gone,
-   and what replaced them is the pair of actions the screen exists for. A
-   doorway is only worth its height when the thing behind it cannot be reached
-   another way, and both were duplicating a tab.
+   No balance appears here. Balances live in the wallet on Insights, behind a
+   gesture, because this is the screen that is open when someone is looking.
 
-   The floating action button went with them. It hovered over every tab,
-   including two where adding an expense is not the next thing anyone wants,
-   and it covered the last row of the feed. One full-width button on the one
-   screen that should offer it says the same thing louder.
+   The week block is the one place a colour states something other than which way
+   money moved: its fill is the week itself -- green with plenty left, sky blue past
+   half, orange nearly gone, red over. The health bar under the figure is the usual
+   week cut into seven days' shares, so "about a day and a half left" reads as a
+   segment and a half without any arithmetic.                                   */
 
-   No arithmetic here is new. The per-day figure is the same division the old Goal tab
-   did: what was left of the week when the day began, over the days still to
-   come. The allowance itself comes from v_goal_state and is never recomputed. */
-
-export default function TodayTab({ g, drift, txns, onAdd, onCredits, onOneOff,
+export default function TodayTab({ f, ahead, txns, today, onAdd, onSettle, onOneOff,
                                    onCommitments, onIncome }: {
-  g: GoalState;
-  drift: DriftRow[];
+  f: SpendForecast;
+  ahead: WeekAhead | null;
   txns: Txn[];
+  today: string;
   onAdd: () => void;
-  onCredits: () => void;
+  onSettle: () => void;
   onOneOff: () => void;
   onCommitments: () => void;
   onIncome: () => void;
 }) {
-  const allowance = num(g.allowance_this_week_minor);
-  const spentWeek = num(g.spent_this_week_minor);
-  const remainingWeek = allowance - spentWeek;
-  const daysLeft = g.days_left_in_week;
+  // Null only before the first week completes, with nothing carried.
+  const usual = f.weekly_minor === null ? 0 : num(f.weekly_minor);
+  const spent = num(f.spent_this_week_minor);
+  const left = f.left_this_week_minor === null ? 0 : num(f.left_this_week_minor);
+  const share = usual > 0 ? Math.max(0, Math.min(1, left / usual)) : 0;
+  const over = usual > 0 && left < 0;
 
-  // The week's effective span. Not always Mon–Sun: the first and last weeks of
-  // the horizon are clipped, which is why days_in_week can be 6.
-  const effTo = addDays(g.today, daysLeft - 1);
-  const effFrom = addDays(effTo, -(g.days_in_week - 1));
+  const fill = usual === 0 ? "f-blue"
+    : over ? "f-out"
+    : share > 0.5 ? "f-good"
+    : share > 0.2 ? "f-sky"
+    : "f-orange";
 
-  // counts_spend and signedMinor, not "debit only" -- summing debits alone made
-  // these bars disagree with the week's own Spent figure the moment a refund
-  // landed.
+  // counts_spend and signedMinor, the same rule the view sums, so the bars add up
+  // to the week's own Spent figure even when a refund lands.
   const byDay = new Map<string, number>();
+  const weekEnd = addDays(f.week_start, 6);
   for (const t of txns) {
     if (!t.counts_spend) continue;
     const d = istDate(t.occurred_at);
-    if (d < effFrom || d > effTo) continue;
+    if (d < f.week_start || d > weekEnd) continue;
     byDay.set(d, (byDay.get(d) ?? 0) + signedMinor(t));
   }
-
-  let spentBefore = 0;
-  const points: DayPoint[] = [];
-  for (let i = 0; i < g.days_in_week; i++) {
-    const date = addDays(effFrom, i);
+  // Each day's limit is what was left of the usual week that morning, shared over
+  // the days still to come, that one included [8 Nov 2026]. So it moves: a heavy
+  // Tuesday lowers Wednesday's line, a quiet one raises it. Never below zero.
+  //
+  // Today and every day after it read the SAME line [10 Nov 2026]: what was left
+  // this morning ÷ the days left, today included. Spend ₹90 on Monday out of ₹4,090
+  // and on Tuesday, Tuesday to Sunday each read 4,000 ÷ 6. Today's own spending is
+  // shared out only once today is over, so Wednesday's line moves on Wednesday.
+  // Until 9 Nov later days divided by the days left from their own date (7 − i),
+  // so Saturday read ÷ 2 and Sunday ÷ 1; then for a day they took today's spend at
+  // once and assumed nothing more today, so Wednesday showed more than Tuesday.
+  const lineFor = (left: number, days: number) =>
+    usual > 0 && days > 0 ? Math.max(0, Math.round(left / days)) : 0;
+  const todayIdx = Array.from({ length: 7 }, (_, i) => addDays(f.week_start, i)).indexOf(today);
+  let before = 0;
+  let todayLine = 0;
+  const points: DayPoint[] = Array.from({ length: 7 }, (_, i) => {
+    const date = addDays(f.week_start, i);
     const spend = byDay.get(date) ?? 0;
-    points.push({
-      date,
-      spend,
-      allowance: (allowance - spentBefore) / (g.days_in_week - i),
-      isToday: date === g.today,
-      isPast: date <= g.today,
-    });
-    spentBefore += spend;
-  }
-
-  const idx = points.findIndex((p) => p.isToday);
-  const todayPoint = idx >= 0 ? points[idx] : null;
-  // Fixed at the start of the day and spent down one-for-one. It used to be
-  // remaining ÷ days left, which re-averaged the whole week on every log:
-  // spend 100 with four days to go and the daily number fell by 25, quietly
-  // moving tomorrow's budget as well as today's.
-  const todayBudget = todayPoint ? todayPoint.allowance : 0;
-  const todaySpent = todayPoint ? todayPoint.spend : 0;
-  const overToday = todaySpent > todayBudget;
-  const todayLeft = Math.max(0, todayBudget - todaySpent);
-  const dialPct = todayBudget > 0
-    ? Math.max(0, Math.min(100, (todaySpent / todayBudget) * 100))
-    : 100;
-
-  const tomorrow = idx >= 0 && idx + 1 < points.length ? points[idx + 1] : null;
+    const limit = todayIdx >= 0 && i > todayIdx ? todayLine : lineFor(usual - before, 7 - i);
+    if (i === todayIdx) todayLine = limit;
+    before += spend;
+    return { date, spend, limit, isToday: date === today, isPast: date <= today };
+  });
+  const todayPoint = points.find((p) => p.isToday);
+  const todayLimit = todayPoint?.limit ?? 0;
+  // What is left of today's own line [9 Nov 2026], negative past it.
+  const todayLeft = todayLimit - (todayPoint?.spend ?? 0);
 
   return (
     <>
-      <section className={"dial" + (overToday ? " over" : "")}>
-        {/* The approved gauge: a 330 x 215 viewBox, with a 16-unit stroke on both
-            the arc and its track (set in styles.css). */}
-        <svg viewBox="0 0 330 215" aria-hidden="true">
-          <path className="track" d="M 38 177 A 135 135 0 1 1 292 177" pathLength={100} />
-          {/* Not rendered at zero. A zero-length dash with a round cap paints a
-              dot, and the dash pattern repeats at pathLength, so an untouched
-              budget drew a blue dot at each end of the arc. */}
-          {dialPct > 0 && (
-            <path className="fill" d="M 38 177 A 135 135 0 1 1 292 177"
-                  pathLength={100} strokeDasharray={`${dialPct} 100`} />
-          )}
-        </svg>
-        <div className="dialmid">
-          <span className="dialfig">{inr(todayLeft)}</span>
-          <span className="diallabel">left today</span>
-        </div>
-      </section>
-      <p className="dialfoot">
-        <b className="num">{inrExact(todaySpent)}</b> spent of{" "}
-        <b className="num">{inrExact(todayBudget > 0 ? todayBudget : 0)}</b>
-      </p>
-
-      <p className={"verdict" + (overToday ? " w" : "")}>
-        <Verdict
-          g={g} drift={drift} overToday={overToday}
-          todaySpent={todaySpent} todayBudget={todayBudget}
-          tomorrow={tomorrow}
-        />
-      </p>
-
-      <SectionHead
-        title="This week"
-        aside={g.is_final_week
-          ? `to ${dmy(g.target_date)}`
-          : `${dm(effFrom)} – ${dm(effTo)}`}
-      />
-      <Card className="todayweek">
-        <WeekStrip points={points} />
-        {/* Spent and left as two labelled columns, with the allowance and its
-            progress immediately below. Same three figures as before; nothing here
-            is derived, and the allowance is still v_goal_state's. */}
-        <div className="weekfigs">
-          <div>
-            <span className="value num">{inrExact(spentWeek)}</span>
-            <span className="label">spent this week</span>
-          </div>
-          <div>
-            <span className="value num">{inrExact(Math.abs(remainingWeek))}</span>
-            <span className="label">
-              {remainingWeek >= 0 ? "left this week" : "over this week"}
-            </span>
-          </div>
-        </div>
-        <div className="bar">
-          <i className={remainingWeek < 0 ? "over" : ""}
-             style={{ width: Math.max(0, Math.min(100, allowance > 0 ? (spentWeek / allowance) * 100 : 0)) + "%" }} />
-        </div>
-        <p className="sub">
-          Weekly allowance <b className="num">{inrExact(allowance)}</b>
-        </p>
-        {remainingWeek < 0 && (
-          <p className="sub">
-            Later weeks absorb it. Nothing rolls into a penalty.
-          </p>
+      <section className={"weekblock blk " + fill}>
+        {usual === 0 ? (
+          <>
+            <p className="wlab">Spent this week</p>
+            <p className="wfig">{inr(spent)}</p>
+            <p className="wnote">Your usual week shows once a full week is logged.</p>
+          </>
+        ) : (
+          <>
+            <p className="wlab">{over ? "Over your usual week by" : "Left this week"}</p>
+            <p className="wfig">{inr(Math.abs(left))}</p>
+            <HealthBar share={share} />
+            <p className="wnote">
+              {over ? `A usual week is ${inr(usual)}`
+                : todayLeft >= 0 ? `${inr(todayLimit)} for today · ${inr(todayLeft)} left`
+                : `${inr(todayLimit)} for today · ${inr(-todayLeft)} over`}
+            </p>
+          </>
         )}
-      </Card>
+      </section>
 
-      {/* Add expense first, because it is the thing that happens several times a
-          day. The second button is the control that used to be buried in the
-          account sheet as "Settle up with a friend" -- rare enough not to lead,
-          common enough that hiding it behind an avatar was wrong.
-          It was called Credits while everything in it was money arriving. Paying
-          someone back is in it now [14 Sep 2026], so the name went back to what
-          it does: two of the three options square a debt, in one direction or the
-          other, and money in is the one that does not. */}
-      {/* Direction, as colour [17 Sep 2026]. Add Expense spends, so it is crimson;
-          Settle up is money coming back, so it is green. The button had the emerald
-          the dial uses for "you are under", which painted spending as the good
-          outcome -- the one thing on this screen that should never read as reward.
-          The material still carries the rank [rule 6]; the hue only says which way
-          the money goes. */}
-      <button type="button" className="btn hero" onClick={onAdd}>
-        <Icon name="plus" />
-        Add Expense
-      </button>
-      <button type="button" className="btn glass in" onClick={onCredits}>
-        Settle up
-        <span className="pill">Splitwise</span>
-      </button>
+      <WeekStrip points={points} />
 
-      {/* The two above are money you are moving right now. These three open a sheet
-          to read before it offers anything to change, so they are one row of
-          capsules rather than three more full-width bars.
-
-          The one-off keeps its own control, and not because the screen had room
-          [17 Sep 2026]. It lived as a toggle inside Add Expense, then as the first
-          control inside Commitments, and was not found either time -- the second
-          was two taps behind a word that is not the word in your head. What you are
-          thinking having just booked a flight is "one-off", so that is what the
-          capsule says, and it opens the form directly rather than the list the form
-          sits in. Demoting it to a capsule is a change of rank, not of place: it is
-          still on Today, still one tap, still called what it is.
-
-          Commitments and Coming in also sit inside their own sheets as rows.
-          One sheet each, one implementation, opened from two places -- which is
-          navigation, not the two-write-paths problem the rest of this file keeps
-          guarding against. */}
-      <div className="quickrow">
-        <button type="button" className="qbtn out" onClick={onOneOff}>
-          Add a one-off
+      {/* Add expense first: it happens several times a day, so it sits above the
+          fold, directly under the week it changes. Mirchi, because it is money
+          leaving -- the one control here that must never look like reward. */}
+      <div className="actions">
+        <button type="button" className="btn hero" onClick={onAdd}>
+          <Icon name="plus" />
+          Add expense
         </button>
-        <button type="button" className="qbtn out" onClick={onCommitments}>
-          Commitments
-        </button>
-        {/* "Coming in", not "What's coming in" [17 Sep 2026]. The longer label was
-            the only one of the three that wrapped, which set the height of the whole
-            row and left the other two capsules half empty. Nothing is lost by the
-            shorter form -- the sheet it opens is titled Income and says the rest. */}
-        <button type="button" className="qbtn in" onClick={onIncome}>
-          Coming in
-        </button>
+        {/* Paired by direction [8 Nov 2026], by request: money squared or arriving in
+            green, money committed to leaving in a softer red than Add expense. */}
+        <div className="quickrow">
+          <button type="button" className="qbtn blk press f-good" onClick={onSettle}>Settle up</button>
+          <button type="button" className="qbtn blk press f-good" onClick={onIncome}>Coming in</button>
+          <button type="button" className="qbtn blk press f-rose" onClick={onOneOff}>Add a one-off</button>
+          <button type="button" className="qbtn blk press f-rose" onClick={onCommitments}>Commitments</button>
+        </div>
       </div>
 
-      {/* The Landing section lived here and said "on track to finish X clear of your
-          target". Removed: the surplus it quoted is money already owed to bills that
-          fall days after the goal date, so "clear" was the wrong word for all of it.
-          Plan does not carry it either -- the whole figure is off the screen, not
-          moved. v_goal_projection still computes it; see CLAUDE.md, "The landing
-          projection". Do not reinstate it here.                                  */}
+      <SectionHead title="This week" />
+      <div className="tiles">
+        <div className="tile blk f-blue">
+          <span className="tk">Spent so far</span>
+          <span className="tv">{inr(spent)}</span>
+        </div>
+        <div className="tile blk f-plain">
+          <span className="tk">Usual week</span>
+          <span className="tv">{inr(usual)}</span>
+        </div>
+        <div className={"tile blk " + (ahead && ahead.bills_minor > 0 ? "f-out" : "f-plain")}>
+          <span className="tk">Bills by Sunday</span>
+          <span className="tv">{ahead ? inr(ahead.bills_minor) : "—"}</span>
+        </div>
+        <div className={"tile blk " + (ahead && ahead.income_minor > 0 ? "f-good" : "f-plain")}>
+          <span className="tk">Coming in by Sunday</span>
+          <span className="tv">{ahead ? inr(ahead.income_minor) : "—"}</span>
+        </div>
+      </div>
     </>
   );
 }
 
-/* The sentence that comes before the numbers.
-   Priority is actionability: if today is already over, say what happens next,
-   because that is the thing the reader can still change. Otherwise report the
-   position against the plan. Never praise, never scold -- the model treats an
-   overspent week as self-correcting and the interface should not invent a
-   judgment the maths declines to make. */
-function Verdict({ g, drift, overToday, todaySpent, todayBudget, tomorrow }: {
-  g: GoalState;
-  drift: DriftRow[];
-  overToday: boolean;
-  todaySpent: number;
-  todayBudget: number;
-  tomorrow: DayPoint | null;
-}) {
-  if (overToday && tomorrow && tomorrow.allowance > 0) {
-    return (
-      <>
-        Over by <b className="up num">{inr(todaySpent - todayBudget)}</b> today.{" "}
-        {weekday(tomorrow.date)} onward absorbs it — tomorrow starts at{" "}
-        <b className="up num">{inr(tomorrow.allowance)}</b> instead of{" "}
-        <span className="num">{inr(todayBudget)}</span>.
-      </>
-    );
-  }
-  // Once the week is spent past its allowance the per-day division goes
-  // negative, and "tomorrow starts at −₹646" is arithmetically correct and
-  // useless. Say what actually happens instead.
-  if (overToday && tomorrow) {
-    return (
-      <>
-        Over by <b className="up num">{inr(todaySpent - todayBudget)}</b> today, and
-        the rest of the week is spoken for. Next week's allowance absorbs the
-        difference — the goal does not move.
-      </>
-    );
-  }
-  if (overToday) {
-    return (
-      <>
-        Over by <b className="up num">{inr(todaySpent - todayBudget)}</b> today, on the
-        last day of the week. Next week's allowance absorbs it.
-      </>
-    );
-  }
-
-  const elapsed = drift.filter((w) => w.is_elapsed);
-  if (elapsed.length === 0) {
-    return (
-      <>
-        Your first week is still running. Pace starts once it closes on{" "}
-        {weekday(addDays(g.week_start, 6))}.
-      </>
-    );
-  }
-
-  const cushion = -num(g.cumulative_drift_minor);
-  const recent = elapsed.slice(-4);
-  const under = recent.filter((w) => num(w.week_delta_minor) <= 0).length;
-
-  if (cushion === 0) {
-    return <>Exactly on your baseline across {elapsed.length === 1 ? "the first week" : `${elapsed.length} weeks`}.</>;
-  }
-  if (cushion > 0) {
-    return (
-      <>
-        Comfortable. You've come in under your baseline{" "}
-        <b>{under} of the last {recent.length}</b>{" "}
-        {recent.length === 1 ? "week" : "weeks"}.
-      </>
-    );
-  }
+/* Seven segments, one per day's share of a usual week, filled left to right for
+   what is left. The partial segment is cut exactly where the money runs out. */
+function HealthBar({ share }: { share: number }) {
+  const days = share * 7;
   return (
-    <>
-      You're <b className="up num">{inr(-cushion)}</b> behind plan. Every week
-      from here is trimmed a little to bring it back.
-    </>
+    <div className="hp" role="img"
+         aria-label={`About ${days.toFixed(1)} days of a usual week left`}>
+      {Array.from({ length: 7 }, (_, i) => {
+        const part = Math.max(0, Math.min(1, days - i));
+        return <i key={i}>{part > 0 && <b style={{ width: `${part * 100}%` }} />}</i>;
+      })}
+    </div>
   );
 }

@@ -44,7 +44,7 @@ const HUES: Record<string, string> = {
 // Colour is decided by the LINK COLUMNS, not by the category [invariant 2].
 // `Travel` holds both the committed flight and a discretionary weekend trip;
 // only the second one gets a hue. Committed spend is neutral wherever it
-// appears, because it never touches the weekly allowance [invariant 4] -- so
+// appears, because it is never part of a usual week [invariant 4] -- so
 // "which of these is mine to move" is answerable without reading a label.
 export function catColor(name: string | null, discretionary = true): string {
   if (!discretionary) return "var(--c-fixed)";
@@ -148,17 +148,6 @@ export function Card({ children, flush = false, className }: {
   );
 }
 
-export function Bar({ pct, tone = "accent" }: {
-  pct: number; tone?: "accent" | "over" | "quiet";
-}) {
-  const w = Math.max(0, Math.min(100, pct));
-  return (
-    <div className="bar">
-      <i className={tone === "accent" ? "" : tone} style={{ width: w + "%" }} />
-    </div>
-  );
-}
-
 /* Part-to-whole as one object. Segments are proportional, but identity never
    rests on colour: every segment is named and figured in the rows underneath. */
 export function Spectrum({ parts, tall = false }: {
@@ -181,7 +170,6 @@ export type CatRow = {
   minor: number;
   meta?: string;
   pct?: number;
-  trend?: { text: string; tone: "up" | "ok" };
 };
 
 export function CategoryRows({ rows, onPick }: {
@@ -199,14 +187,10 @@ export function CategoryRows({ rows, onPick }: {
               <span className="cname">{r.name}</span>
               {r.meta && <span className="cmeta">{r.meta}</span>}
             </span>
-            {r.trend
-              ? <span className={"cval num " + r.trend.tone}>{r.trend.text}</span>
-              : (
-                <span className="cval num">
-                  {inrExact(r.minor)}
-                  {r.pct !== undefined && <small>{r.pct}%</small>}
-                </span>
-              )}
+            <span className="cval num">
+              {inrExact(r.minor)}
+              {r.pct !== undefined && <small>{r.pct}%</small>}
+            </span>
           </button>
         </li>
       ))}
@@ -217,44 +201,6 @@ export function CategoryRows({ rows, onPick }: {
 // Re-exported so callers building a Spectrum and its key from the same figures
 // get percentages that sum to exactly 100 rather than to 99 or 101.
 export { sharePercents };
-
-/* UNUSED, deliberately kept. This rendered the landing build-up, which came off
-   both screens in f109aaf because the surplus it totalled is money already owed
-   to bills falling days after the goal date. Left here for a future goal screen
-   that has an honest figure to build up. Do not wire it back into Plan or Today.
-
-   A signed build-up ending in its own total: what you hold, plus what is still
-   coming, minus what is still going out. Rows rather than a chart because the
-   point is the arithmetic -- every line is an addend the reader can check
-   against the line below.
-   Only the total carries weight. Painting "committed to post" red would read
-   as an alarm, and it is not one: that money was always going to leave, and
-   was subtracted before the baseline was set. The outflows are signed. */
-export function Ledger({ rows, total }: {
-  rows: { label: string; note?: string; minor: number; signed?: boolean }[];
-  total: { label: string; minor: number };
-}) {
-  return (
-    <>
-      {rows.map((r) => (
-        <div className="lrow" key={r.label}>
-          <span className="k">
-            {r.label}
-            {r.note && <em className="chip">{r.note}</em>}
-          </span>
-          <span className="v num">
-            {r.signed && (r.minor < 0 ? "−" : "+")}
-            {inrExact(r.signed ? Math.abs(r.minor) : r.minor)}
-          </span>
-        </div>
-      ))}
-      <div className="lrow total">
-        <span className="k">{total.label}</span>
-        <span className="v num">{inrExact(total.minor)}</span>
-      </div>
-    </>
-  );
-}
 
 /* What a form will change, and what it will leave alone.
    ──────────────────────────────────────────────────────────────────────────

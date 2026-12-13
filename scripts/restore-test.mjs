@@ -13,14 +13,18 @@
 //     to be useful: if every constraint validates against freshly loaded data, the
 //     backup is referentially complete. A missing parent row fails loudly here.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 const TABLES = [
   "accounts", "categories", "merchants", "transactions", "budgets", "assets",
-  "asset_snapshots", "recurring_rules", "planned_transactions", "goals",
+  "asset_snapshots", "recurring_rules",
+  // Before planned_transactions, whose series_id points at it [0045].
+  "planned_series", "planned_transactions", "goals",
   "goal_changes", "balance_reconciliations", "committed_amount_changes",
   // No foreign key since 0040, so it loads in any order and nothing to validate [0040].
   "transaction_adjustments",
+  // One row, no foreign keys: where the weekly forecast counts from, and the carry [0043].
+  "forecast_settings",
 ];
 
 // Generated columns cannot be written to, so they are excluded from the insert.
@@ -62,7 +66,8 @@ create table _r (seq serial primary key, line text);
 const loaded = {};
 for (const t of TABLES) {
   sql += `\ncreate table restore_test.${t} (like public.${t} including all);\n`;
-  const raw = readFileSync(`backups/${t}.csv`, "utf8");
+  // A table added since the last weekly backup has no CSV yet; it restores empty.
+  const raw = existsSync(`backups/${t}.csv`) ? readFileSync(`backups/${t}.csv`, "utf8") : "";
   const rows = parseCsv(raw);
   if (rows.length === 0) { loaded[t] = 0; continue; }
   const header = rows[0].map((h) => (h ?? "").trim()).filter(Boolean);
@@ -93,6 +98,9 @@ const FKS = [
   ["recurring_rules", "category_id", "categories", "id"],
   ["planned_transactions", "account_id", "accounts", "id"],
   ["planned_transactions", "category_id", "categories", "id"],
+  ["planned_transactions", "series_id", "planned_series", "id"],
+  ["planned_series", "account_id", "accounts", "id"],
+  ["planned_series", "category_id", "categories", "id"],
   ["goals", "account_id", "accounts", "id"],
   ["goal_changes", "goal_id", "goals", "id"],
   ["balance_reconciliations", "account_id", "accounts", "id"],
@@ -113,10 +121,11 @@ for (const t of TABLES) {
 }
 
 // The balance is the figure the whole ledger exists to produce, so recompute it from
-// restored rows using the same expression v_account_balance uses.
+// restored rows using the same expression v_account_balance uses -- one line per account
+// since Savings joined the spending account [0043], each named, so the two can be told apart.
 sql += `
 insert into _r(line)
-select 'CHECK balance recomputed from restored rows: '
+select 'CHECK balance recomputed from restored rows: ' || a.name || ' '
   || ((a.opening_balance_minor + coalesce(sum(case when t.direction='credit'
         then t.amount_minor else -t.amount_minor end), 0)) / 100.0)::numeric(12,2)
 from restore_test.accounts a
@@ -124,7 +133,13 @@ left join restore_test.transactions t
   on t.account_id = a.id
  and (a.opening_balance_as_of is null or t.occurred_at > a.opening_balance_as_of)
  and t.occurred_at <= now()
-group by a.id, a.opening_balance_minor;
+ and t.affects_balance
+group by a.id, a.name, a.opening_balance_minor;
+
+insert into _r(line)
+select 'CHECK forecast counts from ' || starts_on || ', decay ' || decay
+  || coalesce(', carrying ' || (carry_minor / 100.0)::numeric(12,2), '')
+from restore_test.forecast_settings;
 
 insert into _r(line)
 select 'CHECK goal survives: ' || name || ', target ' || (target_minor/100.0)::numeric(12,2)

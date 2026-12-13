@@ -5,9 +5,19 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <!-- One per theme. A single theme-color cannot serve an app that follows the
          system: the old #0b0d10 tinted the status bar near-black behind a page
-         whose light ground is #F2F4F7. Values are the two --bg tokens. -->
+         whose light ground is #F2F4F7. Values are the two --ground tokens: white,
+         and pure black since 7 Nov 2026. -->
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#FFFFFF" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000" />
+    <!-- Theme before first paint: the same rule as src/theme.ts, so a dark phone or a
+         saved Dark choice never flashes the light page while the bundle loads. -->
+    <script>
+      (function () {
+        var t; try { t = localStorage.getItem("droplet_theme"); } catch (e) {}
+        var dark = t === "dark" || (t !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+      })();
+    </script>
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <!-- `default`, not `black-translucent`. black-translucent forces WHITE status
          bar text and runs the page under the bar; on the light theme that is white

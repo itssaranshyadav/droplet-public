@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { dmy, inrExact, istDate, num } from "./money";
+import { dmy, inrExact, istDate, num, twoDecimals } from "./money";
 import { fetchIncomeRules, logIncomeReceived, logTransaction, type IncomeRule } from "./api";
 import { Effects, ListRow, type Effect } from "./Bits";
 import Sheet from "./Sheet";
@@ -63,7 +63,7 @@ export default function IncomeSheet({ onClose, onSaved }: {
 
   async function logReceived(r: IncomeRule) {
     const amountNum = Number(amount);
-    if (!Number.isFinite(amountNum) || amountNum <= 0 || !date || !time) return;
+    if (!twoDecimals(amount) || !Number.isFinite(amountNum) || amountNum <= 0 || !date || !time) return;
     setBusy(true);
     setMsg(null);
     try {
@@ -73,8 +73,7 @@ export default function IncomeSheet({ onClose, onSaved }: {
       });
       setMsg({
         ok: true,
-        text: `Logged. ₹${amountNum.toFixed(2)} added to the bank — the allowance `
-          + "doesn't move, income never touches it.",
+        text: `Logged. ₹${amountNum.toFixed(2)} added to the bank.`,
       });
       setOpenId(null);
       await load();
@@ -88,7 +87,7 @@ export default function IncomeSheet({ onClose, onSaved }: {
 
   async function logMoneyIn() {
     const n = Number(mAmount);
-    if (!Number.isFinite(n) || n <= 0) return;
+    if (!twoDecimals(mAmount) || !Number.isFinite(n) || n <= 0) return;
     setBusy(true);
     setMsg(null);
     try {
@@ -216,6 +215,6 @@ export default function IncomeSheet({ onClose, onSaved }: {
 // reimbursement for something that was never split.
 const MONEY_EFFECTS: Effect[] = [
   { k: "Bank balance", v: "Rises" },
-  { k: "This week's allowance", v: "No change" },
+  { k: "This week's spending", v: "No change" },
   { k: "What you're owed", v: "No change" },
 ];

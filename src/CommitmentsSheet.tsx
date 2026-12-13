@@ -1,10 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { dmy, inrExact, istDate, num, rupeesToPaise } from "./money";
+import { dmy, inrExact, istDate, num, rupeesToPaise, twoDecimals } from "./money";
 import {
-  addCommittedExpense, BASELINE_OFFER_MINOR, cancelRecurringRule, changePlannedAmount,
+  addCommittedExpense, cancelRecurringRule, changePlannedAmount,
   deletePendingCommitment, fetchPendingCommitments, fetchPlannedSiblings, fetchPots,
-  fetchRecurringRules, logPotPayment, previewAmountChange, previewCommittedChange,
-  reschedulePendingCommitment,
+  fetchRecurringRules, logPotPayment, reschedulePendingCommitment, stopPlannedSeries,
   type AmountChange, type PlannedCommitment, type PlannedSibling, type Pot,
   type RecurringRule,
 } from "./api";
@@ -15,9 +14,9 @@ import Sheet from "./Sheet";
    Recurring rules post themselves; scheduled one-offs are posted here by hand [0034].
    ──────────────────────────────────────────────────────────────────────────
    The Supabase table editor used to be the only way to add or cancel a
-   recurring rule or a one-off planned commitment. Both sides of that are here
-   now, and both move the baseline the same way scripts/change-committed.sql
-   and change-goal-target.sql already do by hand -- see api.ts.
+   recurring rule or a one-off planned commitment. Both are here now. None of it
+   reaches the usual week: committed spend carries a link column, and
+   v_txn_feed.counts_spend is false for every row that does [invariant 2].
 
    Two lists, one add button. Cancelling a recurring rule and removing an
    unposted one-off are the same action underneath (stop a future debit, free
@@ -35,7 +34,7 @@ const CATEGORIES = ["Rent", "Dinner", "Subscriptions", "Rentals", "Food", "Commu
    what is left to spend this week. */
 const potEffects = (onSplitwise: boolean) => [
   { k: "Bank balance", v: onSplitwise ? "No change" : "Falls by what you paid" },
-  { k: "This week's allowance", v: "No change" },
+  { k: "This week's spending", v: "No change" },
   { k: "What you're owed", v: onSplitwise ? "Falls by your share" : "No change" },
 ];
 
@@ -61,6 +60,8 @@ export default function CommitmentsSheet({ onClose, onSaved }: {
   const [potSplit, setPotSplit] = useState(false);
   const [onSplitwise, setOnSplitwise] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
+  // The row whose "Stop repeating" has been pressed once and is asking to confirm.
+  const [stopping, setStopping] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   // Only meaningful for the currently open pending row -- reset whenever a
@@ -68,24 +69,17 @@ export default function CommitmentsSheet({ onClose, onSaved }: {
   const [newDate, setNewDate] = useState("");
   const [postTime, setPostTime] = useState("");
   /* The amount is a forecast [0036]: what is typed here is what gets posted, and a
-     change from the planned figure is logged. `moveOverride` is null until the user
-     touches the allowance toggle, so the default can follow the size of the change
-     while they type without ever overruling a choice they made. */
+     change from the planned figure is logged. */
   const [amount, setAmount] = useState("");
   const [following, setFollowing] = useState(false);
-  const [moveOverride, setMoveOverride] = useState<boolean | null>(null);
-  // Both answers arrive late and are tagged with what they were asked about, so a slow
-  // reply for a row that has since been closed -- or for an amount that has since been
-  // retyped -- is never read as the current one's.
+  // Arrives late and is tagged with the row it was asked about, so a slow reply for a
+  // row that has since been closed is never read as the current one's.
   const [sibFor, setSibFor] = useState<{ id: string; rows: PlannedSibling[] } | null>(null);
-  const [prevFor, setPrevFor] = useState<{
-    key: string; ok: boolean;
-    deltaInHorizonMinor: number; oldBaseline: number; newBaseline: number;
-  } | null>(null);
 
   function openPending(p: PlannedCommitment) {
     const opening = openId !== p.id;
     setOpenId(opening ? p.id : null);
+    setStopping(null);
     if (opening) {
       setNewDate(p.expected_on);
       setPostTime(new Date().toLocaleTimeString("en-GB",
@@ -93,9 +87,7 @@ export default function CommitmentsSheet({ onClose, onSaved }: {
       setAmount((num(p.amount_minor) / 100).toFixed(2));
       setOnSplitwise(false);
       setFollowing(false);
-      setMoveOverride(null);
       setSibFor(null);
-      setPrevFor(null);
       // Best-effort: without the siblings the "and the later ones" tick just is not
       // offered, and the change itself is unaffected.
       void fetchPlannedSiblings(p.id)
@@ -113,55 +105,13 @@ export default function CommitmentsSheet({ onClose, onSaved }: {
   const sw = openRow !== null && openRow.splitwise_payable && onSplitwise;
   const postMinor = typedMinor !== null && typedMinor > 0 ? typedMinor
     : openRow ? num(openRow.amount_minor) : null;
-  // The rows this change would touch: the open one, and the later ones if asked.
-  const touched = openRow && amountChanged
-    ? [openRow, ...(following ? siblings : [])] : [];
-  const touchedKey = touched.map((t) => t.id).join(",");
-  const previewKey = `${openId}|${typedMinor}|${touchedKey}`;
-
-  useEffect(() => {
-    if (!amountChanged || typedMinor === null) {
-      setPrevFor(null);
-      return;
-    }
-    let live = true;
-    // Best-effort, like the Add sheet's preview: the save runs the same arithmetic in
-    // the database and surfaces any real error there. A failure is recorded against the
-    // key too, so it releases the buttons rather than holding them forever.
-    void previewAmountChange(touched, typedMinor)
-      .then((p) => { if (live) setPrevFor({ key: previewKey, ok: true, ...p }); })
-      .catch(() => {
-        if (live) setPrevFor({ key: previewKey, ok: false, deltaInHorizonMinor: 0,
-                              oldBaseline: 0, newBaseline: 0 });
-      });
-    return () => { live = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [amountChanged, typedMinor, touchedKey, previewKey]);
-
-  const amtPreview = prevFor && prevFor.ok && prevFor.key === previewKey ? prevFor : null;
-  // Until the preview for what is on screen now has come back, the baseline decision
-  // would be made on an older amount: hold the buttons for that moment.
-  const previewPending = amountChanged && !(prevFor && prevFor.key === previewKey);
-
-  // Worth moving the allowance for: 100 rupees or more, either way. Smaller than that
-  // is logged and left to the goal to absorb.
-  const canMoveBaseline = amtPreview !== null && amtPreview.deltaInHorizonMinor !== 0;
-  const offerMove = canMoveBaseline
-    && Math.abs(amtPreview.deltaInHorizonMinor) >= BASELINE_OFFER_MINOR;
-  const moveBaseline = canMoveBaseline && (moveOverride ?? offerMove);
-
   function changeMsg(r: AmountChange, posted: boolean): string {
     const head = (posted ? "Posted " : "Saved ") + inrExact(r.newMinor);
     const was = r.rowsChanged > 0
       ? ` (was ${inrExact(r.oldMinor)}`
         + (r.rowsChanged > 1 ? `, and ${r.rowsChanged - 1} later` : "") + ")"
       : "";
-    const tail = r.baselineMoved
-      ? ` Weekly baseline ${inrExact(r.oldBaseline)} → ${inrExact(r.newBaseline)}.`
-      : r.rowsChanged > 0
-        ? " Logged. The allowance did not move."
-        : " The allowance does not move, it was already set aside.";
-    return head + was + "." + tail;
+    return head + was + "." + (r.rowsChanged > 0 ? " The change is logged." : "");
   }
   const splitwiseNote = " On Splitwise, so the bank hasn't moved and you're owed less by "
     + "the full amount.";
@@ -195,8 +145,8 @@ export default function CommitmentsSheet({ onClose, onSaved }: {
         ok: true,
         text: (left >= 0
           ? `Logged. ${inrExact(left)} left in ${pot.name}.`
-          : `Logged — that's ${inrExact(-left)} past the pot. The allowance hasn't `
-            + `moved; if the ceiling is genuinely wrong, change what's committed.`)
+          : `Logged — that's ${inrExact(-left)} past the pot. If the ceiling is `
+            + `genuinely wrong, change what's committed.`)
           + (pot.splitwise_payable && potSplit ? splitwiseNote : ""),
       });
       setOpenId(null);
@@ -214,15 +164,8 @@ export default function CommitmentsSheet({ onClose, onSaved }: {
     setBusy(true);
     setMsg(null);
     try {
-      const r = await cancelRecurringRule(rule.id);
-      setMsg({
-        ok: true,
-        text: r.occurrences === 0
-          ? `Cancelled. Nothing left in the horizon to free — baseline unchanged.`
-          : `Cancelled. ₹${(r.freedMinor / 100).toFixed(2)} freed across `
-            + `${r.occurrences} occurrence(s) — weekly baseline `
-            + `${inrExact(r.oldBaseline)} → ${inrExact(r.newBaseline)}.`,
-      });
+      await cancelRecurringRule(rule.id);
+      setMsg({ ok: true, text: `Cancelled. ${rule.name} won't charge again.` });
       setOpenId(null);
       await load();
       onSaved();
@@ -234,8 +177,8 @@ export default function CommitmentsSheet({ onClose, onSaved }: {
   }
 
   // Posting and saving are one call, differing only in whether a time is given. The
-  // database does the log row, the new amount, the transaction and the baseline in one
-  // transaction [0036].
+  // database does the log row, the new amount and the transaction in one transaction
+  // [0036].
   async function postNow(p: PlannedCommitment) {
     if (!postTime || typedMinor === null || typedMinor <= 0) return;
     setBusy(true);
@@ -244,7 +187,7 @@ export default function CommitmentsSheet({ onClose, onSaved }: {
       const occurredAt = `${istDate(new Date().toISOString())}T${postTime}:00+05:30`;
       const r = await changePlannedAmount({
         id: p.id, rupees: amount, postAt: occurredAt,
-        moveBaseline, following: following && amountChanged, onSplitwise: sw,
+        following: following && amountChanged, onSplitwise: sw,
       });
       setMsg({ ok: true, text: changeMsg(r, true) + (sw ? splitwiseNote : "") });
       setOpenId(null);
@@ -263,7 +206,7 @@ export default function CommitmentsSheet({ onClose, onSaved }: {
     setMsg(null);
     try {
       const r = await changePlannedAmount({
-        id: p.id, rupees: amount, moveBaseline, following,
+        id: p.id, rupees: amount, following,
       });
       setMsg({ ok: true, text: changeMsg(r, false) });
       setOpenId(null);
@@ -281,15 +224,27 @@ export default function CommitmentsSheet({ onClose, onSaved }: {
     setBusy(true);
     setMsg(null);
     try {
-      const r = await reschedulePendingCommitment(p.id, newDate);
-      setMsg({
-        ok: true,
-        text: r.oldBaseline === r.newBaseline
-          ? `Moved to ${dmy(newDate)}. Still inside the horizon on both sides — baseline unchanged.`
-          : `Moved to ${dmy(newDate)}. That crossed the horizon, so the weekly baseline `
-            + `${inrExact(r.oldBaseline)} → ${inrExact(r.newBaseline)}.`,
-      });
+      await reschedulePendingCommitment(p.id, newDate);
+      setMsg({ ok: true, text: `Moved to ${dmy(newDate)}.` });
       setOpenId(null);
+      await load();
+      onSaved();
+    } catch (e) {
+      setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function stopSeries(p: PlannedCommitment) {
+    if (!p.series_id) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const n = await stopPlannedSeries(p.series_id);
+      setMsg({ ok: true, text: `Stopped. ${n === 1 ? "1 upcoming one" : `${n} upcoming ones`} removed.` });
+      setOpenId(null);
+      setStopping(null);
       await load();
       onSaved();
     } catch (e) {
@@ -303,13 +258,8 @@ export default function CommitmentsSheet({ onClose, onSaved }: {
     setBusy(true);
     setMsg(null);
     try {
-      const r = await deletePendingCommitment(p.id);
-      setMsg({
-        ok: true,
-        text: r.oldBaseline === r.newBaseline
-          ? "Removed. Past the horizon, so the baseline is unchanged."
-          : `Removed. Weekly baseline ${inrExact(r.oldBaseline)} → ${inrExact(r.newBaseline)}.`,
-      });
+      await deletePendingCommitment(p.id);
+      setMsg({ ok: true, text: `Removed. ${p.name} is no longer expected.` });
       setOpenId(null);
       await load();
       onSaved();
@@ -333,7 +283,7 @@ export default function CommitmentsSheet({ onClose, onSaved }: {
             const over = num(pot.over_minor);
             const drawn = num(pot.drawn_minor);
             const drawNum = Number(draw);
-            const drawOk = draw.trim() !== "" && Number.isFinite(drawNum) && drawNum > 0;
+            const drawOk = twoDecimals(draw) && Number.isFinite(drawNum) && drawNum > 0;
             return (
               <div className="prowitem" key={pot.id}>
                 <ListRow
@@ -375,8 +325,8 @@ export default function CommitmentsSheet({ onClose, onSaved }: {
                     {drawOk && drawNum * 100 > left && (
                       <p className="sub">
                         That's {inrExact(Math.round(drawNum * 100) - left)} more than is
-                        left in the pot. It still logs — the money went out — and the
-                        allowance still doesn't move. It means the pot was set too low.
+                        left in the pot. It still logs — the money went out. It means
+                        the pot was set too low.
                       </p>
                     )}
 
@@ -409,8 +359,8 @@ export default function CommitmentsSheet({ onClose, onSaved }: {
           {openId === r.id && (
             <>
               <p className="sub">
-                Cancelling stops every occurrence from {dmy(r.next_due)} and frees what
-                they would have cost into the allowance. What's posted stays.
+                Cancelling stops every occurrence from {dmy(r.next_due)}. What's posted
+                stays.
               </p>
               <button type="button" className="btn quiet" disabled={busy}
                       onClick={() => cancel(r)}>
@@ -428,7 +378,7 @@ export default function CommitmentsSheet({ onClose, onSaved }: {
         <div className="prowitem" key={p.id}>
           <ListRow
             name={p.name}
-            meta={`due ${dmy(p.expected_on)}`}
+            meta={`due ${dmy(p.expected_on)}` + repeats(p)}
             value={inrExact(num(p.amount_minor))}
             open={openId === p.id}
             onClick={() => openPending(p)} />
@@ -468,17 +418,6 @@ export default function CommitmentsSheet({ onClose, onSaved }: {
                 </button>
               )}
 
-              {amountChanged && canMoveBaseline && amtPreview && (
-                <button type="button" className="toggle" aria-pressed={moveBaseline}
-                        onClick={() => setMoveOverride(!moveBaseline)}>
-                  <span className={"box" + (moveBaseline ? " on" : "")} aria-hidden="true" />
-                  <span>
-                    Also move the weekly baseline ({inrExact(amtPreview.oldBaseline)} →{" "}
-                    {inrExact(amtPreview.newBaseline)})
-                  </span>
-                </button>
-              )}
-
               {(amountChanged || sw) && postMinor !== null && (
                 <Effects rows={[
                   ...(amountChanged
@@ -487,8 +426,7 @@ export default function CommitmentsSheet({ onClose, onSaved }: {
                     : []),
                   { k: "Bank balance",
                     v: sw ? "No change" : `Falls by ${inrExact(postMinor)} once posted` },
-                  { k: "This week's allowance",
-                    v: moveBaseline && amtPreview ? "Moves with the baseline" : "No change" },
+                  { k: "This week's spending", v: "No change" },
                   { k: "What you're owed",
                     v: sw ? `Falls by ${inrExact(postMinor)}` : "No change" },
                   ...(amountChanged ? [{ k: "Change log", v: "Recorded" }] : []),
@@ -499,7 +437,7 @@ export default function CommitmentsSheet({ onClose, onSaved }: {
               <input id={`pay-${p.id}`} className="input" type="time" value={postTime}
                      onChange={(e) => setPostTime((e.target as HTMLInputElement).value)} />
               <button type="button" className="btn second"
-                      disabled={busy || previewPending || !postTime
+                      disabled={busy || !postTime
                                 || typedMinor === null || typedMinor <= 0}
                       onClick={() => postNow(p)}>
                 {busy ? "Posting…"
@@ -507,7 +445,7 @@ export default function CommitmentsSheet({ onClose, onSaved }: {
                     ? `Post now at ${inrExact(typedMinor)}` : "Post now"}
               </button>
               {amountChanged && (
-                <button type="button" className="btn second" disabled={busy || previewPending}
+                <button type="button" className="btn second" disabled={busy}
                         onClick={() => saveAmount(p)}>
                   {busy ? "Saving…" : "Save the new amount only"}
                 </button>
@@ -526,15 +464,34 @@ export default function CommitmentsSheet({ onClose, onSaved }: {
               <button type="button" className="btn quiet" disabled={busy}
                       onClick={() => remove(p)}
                       style={{ marginTop: 16 }}>
-                {busy ? "Removing…" : "Remove this"}
+                {busy ? "Removing…" : p.planned_series?.active ? "Remove this one" : "Remove this"}
               </button>
+              {/* A repeating item [0045]: stopping asks once, because it removes every
+                  upcoming one in the series, not only this row. */}
+              {p.series_id && p.planned_series?.active && (stopping === p.id ? (
+                <>
+                  <p className="sub">
+                    No more {stemOf(p.name)} will be added, and the upcoming ones go.
+                    Paid ones stay.
+                  </p>
+                  <button type="button" className="btn quiet" disabled={busy}
+                          onClick={() => stopSeries(p)}>
+                    {busy ? "Stopping…" : `Yes, stop ${stemOf(p.name)}`}
+                  </button>
+                </>
+              ) : (
+                <button type="button" className="btn quiet" disabled={busy}
+                        onClick={() => setStopping(p.id)}>
+                  Stop repeating
+                </button>
+              ))}
               {/* The three explanations these controls used to carry, as one line at
                   the foot instead of a paragraph above each button. Posting and
                   rescheduling both leave the money owed, so only removing needs
                   saying, and it needs saying once. */}
               <p className="sub">
-                Posting and moving the date both leave it owed. Removing frees the full
-                amount into the allowance — only if it is genuinely cancelled.
+                Posting and moving the date both leave it owed. Remove it only if it is
+                genuinely not happening.
               </p>
             </>
           )}
@@ -546,19 +503,14 @@ export default function CommitmentsSheet({ onClose, onSaved }: {
 
 /* Adding one.
    ──────────────────────────────────────────────────────────────────────────
-   Writes a planned_transactions row either way -- scheduled just sits there
-   until the daily poster reaches its date, same as the flight and the dinner
-   plan already work. "Post it now" additionally writes the linked transaction
-   immediately, at whatever instant is chosen, which is the actual "control
-   the exact time" case: the poster only ever fires at 09:00 IST, so a
-   different exact timestamp only means something for something logged by
-   hand right now rather than scheduled.
+   Writes a planned_transactions row either way. Scheduled, it waits on the pending
+   list in Commitments until you post it [0034]; "Post it now" writes the linked
+   transaction immediately, at whatever instant is chosen.
 
-   The baseline preview here is the one place in the app that shows a number
-   before committing to it rather than after -- everywhere else (Correct this
-   entry, Cancel above) the change is already fixed the moment you decide to
-   act. An amount being typed is not fixed yet, so seeing where the baseline
-   is headed is part of deciding the amount, not a report on it afterward.    */
+   A one-off never reaches the usual week: the link column keeps it out of
+   counts_spend [invariant 2], which is the whole point of logging it here rather
+   than as an expense. A flight is a decision, not a heavy week, and averaging it
+   into "usual" would inflate every week after it.                               */
 export function AddCommitmentSheet({ onClose, onSaved }: {
   onClose: () => void; onSaved: () => void;
 }) {
@@ -588,12 +540,9 @@ export function AddCommitmentSheet({ onClose, onSaved }: {
   const [time, setTime] = useState(nowHHMM);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const [preview, setPreview] = useState<
-    { oldBaseline: number; newBaseline: number; withinHorizon: boolean } | null
-  >(null);
 
   const amountNum = Number(amount);
-  const amountOk = amount.trim() !== "" && Number.isFinite(amountNum) && amountNum > 0;
+  const amountOk = twoDecimals(amount) && Number.isFinite(amountNum) && amountNum > 0;
 
   /* The split question only exists for a bill you paid now and paid in full. A row
      scheduled for later has been paid by nobody yet, and the Splitwise branch takes
@@ -607,29 +556,23 @@ export function AddCommitmentSheet({ onClose, onSaved }: {
      planned_transactions refuse it, which would surface as a constraint violation
      rather than as a sentence. */
   const shareOk = !splitting
-    || (share.trim() !== "" && Number.isFinite(shareNum)
+    || (twoDecimals(share) && Number.isFinite(shareNum)
         && shareNum > 0 && shareNum <= amountNum);
-  /* What the goal has to pay for, which is your share rather than the bill. The rest
-     comes back as a settlement, and committing it would charge the allowance for money
-     that was never yours. Everything downstream -- the baseline preview, the planned
-     row, the audit entry -- reads this rather than the amount. */
-  const committedMinor = amountOk
-    ? Math.round((splitting && shareOk ? shareNum : amountNum) * 100) : 0;
+  const amountMinor = amountOk ? Math.round(amountNum * 100) : 0;
   const canSave = amountOk && shareOk && name.trim() !== "" && dueDate !== "" && !busy;
 
-  useEffect(() => {
-    if (!amountOk) {
-      setPreview(null);
-      return;
-    }
-    let live = true;
-    // Best-effort. A failure here just leaves the preview blank -- the actual
-    // save still runs the same computation and surfaces any real error there.
-    void previewCommittedChange(committedMinor, dueDate)
-      .then((p) => { if (live) setPreview(p); })
-      .catch(() => { if (live) setPreview(null); });
-    return () => { live = false; };
-  }, [amountOk, committedMinor, dueDate]);
+  /* What the save will change, in the same three rows as every other form. The rest
+     of a split comes back as a settlement, so it raises what you are owed. */
+  const effects = [
+    { k: "Bank balance",
+      v: postNow && !onSplitwise && amountOk ? `Falls by ${inrExact(amountMinor)}` : "No change" },
+    { k: "This week's spending", v: "No change" },
+    { k: "What you're owed",
+      v: !amountOk ? "No change"
+        : postNow && onSplitwise ? `Falls by ${inrExact(amountMinor)}`
+        : splitting && shareOk ? `Rises by ${inrExact(amountMinor - Math.round(shareNum * 100))}`
+        : "No change" },
+  ];
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -638,7 +581,7 @@ export function AddCommitmentSheet({ onClose, onSaved }: {
     setMsg(null);
     try {
       const occurredAt = postNow ? `${dueDate}T${time}:00+05:30` : undefined;
-      const r = await addCommittedExpense({
+      await addCommittedExpense({
         name: name.trim(), categoryName: category, amountMinor: Math.round(amountNum * 100),
         myShareMinor: splitting ? Math.round(shareNum * 100) : undefined,
         expectedOn: dueDate, postNow, occurredAt,
@@ -646,9 +589,7 @@ export function AddCommitmentSheet({ onClose, onSaved }: {
       });
       setMsg({
         ok: true,
-        text: (r.withinHorizon
-          ? `Saved. Weekly baseline ${inrExact(r.oldBaseline)} → ${inrExact(r.newBaseline)}.`
-          : "Saved. Past the horizon, so the baseline is unchanged.")
+        text: (postNow ? "Saved and posted." : "Saved. It's on the pending list until you post it.")
           + (postNow && onSplitwise
             ? " On Splitwise, so the bank hasn't moved and you're owed less by the"
               + " full amount."
@@ -667,9 +608,7 @@ export function AddCommitmentSheet({ onClose, onSaved }: {
   }
 
   return (
-    <Sheet title="One-off or bill"
-           subtitle="Spread across the rest of the goal, never charged to a week"
-           onClose={onClose}>
+    <Sheet title="One-off or bill" onClose={onClose}>
       <form onSubmit={submit}>
         <label className="label" htmlFor="cname">Name</label>
         <input id="cname" className="input" type="text" value={name} maxLength={100}
@@ -710,7 +649,7 @@ export function AddCommitmentSheet({ onClose, onSaved }: {
         <button type="button" className="toggle" aria-pressed={postNow}
                 onClick={() => setPostNow(!postNow)}>
           <span className={"box" + (postNow ? " on" : "")} aria-hidden="true" />
-          <span>Post it now, at an exact time — otherwise it stays scheduled until you post it</span>
+          <span>Paid already</span>
         </button>
 
         {postNow && (
@@ -766,20 +705,23 @@ export function AddCommitmentSheet({ onClose, onSaved }: {
         <input id="cdue" className="input" type="date" value={dueDate}
                onChange={(e) => setDueDate((e.target as HTMLInputElement).value)} />
 
-        {preview && amountOk && (
-          <div className="srow">
-            <span className="k">Weekly baseline</span>
-            <span className="v num">
-              {preview.withinHorizon
-                ? `${inrExact(preview.oldBaseline)} → ${inrExact(preview.newBaseline)}`
-                : "No change — past the horizon"}
-            </span>
-          </div>
-        )}
+        <Effects rows={effects} />
 
         <button className="btn" disabled={!canSave}>{busy ? "Saving…" : "Save"}</button>
         {msg && <p className={"foot " + (msg.ok ? "" : "err")} role="status">{msg.text}</p>}
       </form>
     </Sheet>
   );
+}
+
+/* How a repeating item repeats, for its row: " · every 28 days", " · monthly". */
+function repeats(p: PlannedCommitment): string {
+  const s = p.planned_series;
+  if (!s?.active) return "";
+  return s.month_end ? " · monthly" : ` · every ${s.step_days} days`;
+}
+
+/* The name without its month, as planned_stem() has it in the database [0036]. */
+function stemOf(name: string): string {
+  return name.replace(/\s+(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sep(t(ember)?)?|oct(ober)?|nov(ember)?|dec(ember)?)\.?(\s+\d{2,4})?\s*$/i, "").trim();
 }

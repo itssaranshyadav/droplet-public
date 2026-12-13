@@ -33,6 +33,7 @@ const json = (body, token = TOKEN) =>
 
 // Reused across the idempotency pair so both requests carry the same key.
 const RETRY_KEY = "test-retry-" + Date.now();
+const TEST_UPI = `ingest-test-${Date.now()}@test`;
 
 const CASES = [
   // --- reachable without the token -----------------------------------------
@@ -173,6 +174,54 @@ const CASES = [
                                      occurred_at: isoLocalToday() })),
     also: (b) => b.occurred_at && new Date(b.occurred_at).toISOString().slice(11, 16) === "07:34"
       ? null : `occurred_at came back as ${b.occurred_at}, expected 07:34Z` },
+
+  // --- UPI QR, the pay-and-log Shortcut [0048] -------------------------------
+  // The payee is a made-up UPI ID per run, so the learned-category case starts clean.
+  // Each run leaves one merchants row behind (named "ingest-test"); harmless, and the
+  // printed transaction ids are still the only thing to delete.
+  { n: "lookup without a QR is the menu, nothing else", status: 200,
+    run: () => json(JSON.stringify({ lookup: true })),
+    also: (b) => b.payee === null && b.amount === null && b.category === null
+      && Array.isArray(b.categories) && b.categories[0] === "Food" && !b.categories.includes("Rent")
+      ? null : `unexpected lookup: ${JSON.stringify(b)}` },
+  { n: "lookup reads a bill QR's amount exactly", status: 200,
+    run: () => json(JSON.stringify({ lookup: true, qr: "upi://pay?pa=shop@ybl&pn=Shop&am=120.5" })),
+    also: (b) => b.payee === "Shop" && b.upi_id === "shop@ybl" && b.amount === 120.5
+      ? null : `unexpected lookup: ${JSON.stringify(b)}` },
+  { n: "lookup refuses something that is not a UPI QR", status: 400, err: "invalid_qr",
+    run: () => json(JSON.stringify({ lookup: true, qr: "https://example.com/?pa=a@bb" })) },
+  { n: "log refuses an amount the QR contradicts", status: 400, err: "amount_mismatch",
+    run: () => json(JSON.stringify({ amount: 100, category: "Food",
+                                     qr: "upi://pay?pa=shop@ybl&pn=Shop&am=120.50" })) },
+  { n: "QR payment logs and returns the Google Pay link", status: 200, writes: true,
+    run: () => json(JSON.stringify({ amount: 12.5, category: "Groceries", note: "ingest-test",
+                                     qr: `upi://pay?pa=${TEST_UPI}&pn=ingest-test` })),
+    also: (b) => b.payee === "ingest-test"
+      && b.pay_url === `gpay://upi/pay?pa=${TEST_UPI}&pn=ingest-test&am=12.50&cu=INR`
+      ? null : `unexpected response: ${JSON.stringify(b)}` },
+  { n: "the payee's category is offered first next time", status: 200,
+    run: () => json(JSON.stringify({ lookup: true, qr: `upi://pay?pa=${TEST_UPI}&pn=ingest-test` })),
+    also: (b) => b.category === "Groceries" && b.categories[0] === "Groceries"
+      ? null : `learned category not offered first: ${JSON.stringify(b)}` },
+  { n: "payee list: Scan QR first, the one just paid next, Without QR, Just log last", status: 200,
+    run: () => json(JSON.stringify({ payees: true })),
+    also: (b) => Array.isArray(b.names) && b.names[0] === "Scan QR" && b.names.at(-2) === "Without QR" && b.names.at(-1) === "Just log"
+      && Object.values(b.qrs ?? {}).some((q) => q.includes(`pa=${TEST_UPI}&`))
+      && !("Without QR" in b.qrs) && !("Just log" in b.qrs)
+      ? null : `unexpected payees: ${JSON.stringify(b)}` },
+  { n: "Without QR: logs, and opens Google Pay itself", status: 200, writes: true,
+    run: () => json(JSON.stringify({ amount: 13, category: "Misc", note: "ingest-test",
+                                     who: "Without QR", qr: "" })),
+    also: (b) => b.open_url === "gpay://" && b.message === "Logged ₹13.00 · Misc"
+      ? null : `unexpected response: ${JSON.stringify(b)}` },
+  { n: "Just log: logs, opens nothing, says so", status: 200, writes: true,
+    run: () => json(JSON.stringify({ amount: 14, category: "Food", note: "ingest-test",
+                                     who: "Just log", qr: "" })),
+    also: (b) => !("open_url" in b) && b.message === "Logged ₹14.00 · Food"
+      ? null : `unexpected response: ${JSON.stringify(b)}` },
+  { n: "a failure carries a message the Shortcut can show", status: 400, err: "invalid_amount",
+    run: () => json(JSON.stringify({ amount: 0, category: "Food", who: "Just log" })),
+    also: (b) => b.message === "Not saved: invalid_amount" ? null : `message: ${b.message}` },
 ];
 
 // Today's date with a fixed 13:04 local wall time and no zone at all.

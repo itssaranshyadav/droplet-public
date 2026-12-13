@@ -1,8 +1,12 @@
 -- Public demonstration data. All amounts are independently invented integer paise.
 -- Reset only a disposable local project: supabase db reset.
 
-insert into accounts (name, type, opening_balance_minor, opening_balance_as_of)
-values ('Demo bank', 'bank', 6200000, timestamptz '2026-08-25 00:00:00+05:30');
+-- The spending account [0043]. Savings, the other role, is created by the migration.
+insert into accounts (name, type, role, opening_balance_minor, opening_balance_as_of)
+values ('Demo bank', 'bank', 'spending', 6200000, timestamptz '2026-08-25 00:00:00+05:30');
+
+-- The weekly forecast counts from the first Monday the example ledger covers [0043].
+update forecast_settings set starts_on = date '2026-08-31';
 
 -- Permissions guard logging; commitment is determined by link columns.
 insert into categories (name, kind, discretionary_allowed) values
@@ -110,3 +114,19 @@ select g.id, g.target_minor + 1000000, g.target_minor, g.target_date, g.target_d
        'Demo: a lower target releases resources into the weekly allowance',
        timestamptz '2026-08-25 09:00:00+05:30', true
 from goals g where g.is_primary;
+
+-- A repeating scheduled item [0045]: the Mobile #3 rows above become one series, which
+-- keeps writing pending rows 90 days ahead.
+with s as (
+  insert into planned_series (stem, account_id, category_id, amount_minor, step_days,
+                              month_end, splitwise_payable, last_on)
+  select 'Mobile #3', a.id, c.id, 28000, 28, false, false, date '2027-01-13'
+  from accounts a, categories c where a.name = 'Demo bank' and c.name = 'Subscriptions'
+  returning id
+)
+update planned_transactions p set series_id = s.id
+from s where planned_stem(p.name) = 'Mobile #3';
+
+-- A payee the pay-and-log Shortcut has learned from a scanned QR [0048].
+insert into merchants (name, upi_id, default_category_id)
+select 'Corner Cafe', 'cornercafe@okexample', id from categories where name = 'Food';

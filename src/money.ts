@@ -15,7 +15,10 @@ const exact = new Intl.NumberFormat("en-IN", {
 // Paise -> rupees, Indian digit grouping (1,50,000 not 150,000). Rounded only at the
 // point of display; the stored value stays integral paise.
 export function inr(minor: number): string {
-  return (minor < 0 ? "-" : "") + "₹" + whole.format(Math.abs(Math.round(minor / 100)));
+  // Round the magnitude first, then sign it: Math.round(-0.4) is -0, which printed "-₹0",
+  // and Math.round(-2.5) is -2 where +2.5 is 3. Half away from zero both ways.
+  const rupees = Math.round(Math.abs(minor) / 100);
+  return (minor < 0 && rupees > 0 ? "-" : "") + "₹" + whole.format(rupees);
 }
 
 // Same, keeping paise. For lists, where 447.90 and 448 are different claims.
@@ -65,6 +68,11 @@ export function addDays(iso: string, n: number): string {
 // is 484.99999999999994 before anything rounds it) [invariant 1]. Digits with at most
 // two decimals, else null. For arithmetic the screen shows; the database does its own
 // conversion, as numeric.
+// True for what a rupee field may hold: digits and at most two decimals. A third decimal is
+// refused rather than rounded away [invariant 1]. Number("4.855") is finite, so the forms
+// used to accept it and Math.round quietly changed what was typed.
+export const twoDecimals = (typed: string): boolean => /^\s*(\d+(\.\d{0,2})?|\.\d{1,2})\s*$/.test(typed);
+
 export function rupeesToPaise(typed: string): number | null {
   const t = typed.trim();
   if (!/^\d{1,9}(\.\d{1,2})?$/.test(t)) return null;

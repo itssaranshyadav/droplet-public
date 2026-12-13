@@ -21,19 +21,21 @@ const base = process.argv[2] ?? "http://localhost:5173";
 const SCREENS = [
   ["today", "/preview.html?tab=today&data=full"],
   ["today-over", "/preview.html?tab=today&data=full&state=over"],
-  ["insights", "/preview.html?tab=insights&data=late"],
-  ["insights-split", "/preview.html?tab=insights&data=late&grain=split"],
-  ["insights-bankgap", "/preview.html?tab=insights&data=full&state=bankgap"],
+  ["insights", "/preview.html?tab=insights&data=full"],
+  ["insights-split", "/preview.html?tab=insights&data=full&grain=split"],
+  ["wallet", "/preview.html?tab=insights&data=full&wallet=open"],
   ["add-sheet", "/preview.html?tab=today&data=full&sheet=add"],
   ["settle-sheet", "/preview.html?tab=today&data=full&sheet=settle"],
   ["one-off-sheet", "/preview.html?tab=today&data=full&sheet=oneoff"],
   ["list-rows", "/preview.html?tab=today&data=full&sheet=lists"],
+  ["move-sheet", "/preview.html?tab=insights&data=full&sheet=move"],
+  ["bank-sheet", "/preview.html?tab=insights&data=full&state=bankgap&sheet=bank"],
 ];
 const WIDTHS = [320, 390];
 const SCALES = [100, 150, 200];
 
 // Anything that carries an amount. A figure whose box leaves the viewport has lost digits.
-const FIGURES = ".num, .bigfig, .dialfig, .tamt, .value, .cval, .v, .readout strong";
+const FIGURES = ".num, .wfig, .wamt, .tv, .av, .tamt, .cval, .v, .readout strong";
 
 const browser = await chromium.launch();
 let failures = 0;
@@ -56,17 +58,21 @@ for (const scheme of ["light", "dark"]) {
         const problems = await page.evaluate((figures) => {
           const out = [];
           const vw = window.innerWidth;
-          const containers = [...document.querySelectorAll(".scroller, .sheet")];
+          const containers = document.querySelectorAll(".scroller, .sheet, .sheet .inner");
           for (const c of containers) {
             if (c.scrollWidth > c.clientWidth + 1) {
-              out.push(`${c.className.split(" ")[0]} scrolls sideways: content ${c.scrollWidth}px in ${c.clientWidth}px`);
+              out.push(`${c.className.split(" ")[0]} has horizontal overflow (${c.scrollWidth}px in ${c.clientWidth}px)`);
             }
           }
           for (const el of document.querySelectorAll(figures)) {
             const r = el.getBoundingClientRect();
             if (r.width === 0 || r.height === 0) continue;
-            // Inside the visible viewport horizontally. (Vertical position is irrelevant: it scrolls.)
-            if (r.right > vw + 0.5 || r.left < -0.5) {
+            // A wallet card is meant to sit off to the side until it is swiped to, so a
+            // figure on one is measured against its own card, not the viewport [0043].
+            const card = el.closest(".wcard");
+            const box = card ? card.getBoundingClientRect() : { left: 0, right: vw };
+            // Inside the visible box horizontally. (Vertical position is irrelevant: it scrolls.)
+            if (r.right > box.right + 0.5 || r.left < box.left - 0.5) {
               out.push(`"${(el.textContent || "").trim().slice(0, 24)}" (${el.className || el.tagName}) spans ${Math.round(r.left)}..${Math.round(r.right)} in a ${vw}px viewport`);
             }
             // A nowrap figure wider than its own box has been cut by an ancestor's overflow.
