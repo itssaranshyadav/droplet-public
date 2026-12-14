@@ -199,11 +199,17 @@ const MAX_QR = 1000;
 const UPI_ID = /^[a-z0-9._-]{1,256}@[a-z0-9.-]{2,64}$/;
 const RUPEES_TEXT = /^\d{1,7}(\.\d{1,2})?$/;
 
-const MAX_RECENT_PAYEES = 12;
 const SOMEONE_NEW = "Without QR";
 const SCAN_QR = "Scan QR";
-// Paid inside another app (Zomato, Swiggy, Blinkit): log only, open nothing.
-const JUST_LOG = "Just log";
+// Paid inside another app (Zomato, Swiggy, Blinkit): log only, open nothing. Called
+// "Just log" until 14 Dec 2026; the old name is still accepted from an older Shortcut.
+const JUST_LOG = "Log";
+const JUST_LOG_OLD = "Just log";
+// Logged as a bill someone else paid [14 Dec 2026, by request]: the amount is your share,
+// the bank does not move and what you're owed falls by it -- the row Add expense writes
+// for "Someone else paid" [0012]. Opens nothing. The share is corrected in the app later
+// if the figure typed was the whole bill.
+const ON_SPLITWISE = "Log on Splitwise";
 
 // The order the Shortcut's menu has always used [ingest-contract.md].
 const MENU_ORDER = ["Food", "Commute", "Travel", "Groceries", "Shopping", "Health", "Misc"];
@@ -308,7 +314,7 @@ function payeeQr(name: string, upiId: string): string {
 async function qrTextFor(db: any, body: Record<string, unknown>): Promise<unknown> {
   if (body.qr !== undefined && body.qr !== null && body.qr !== "") return body.qr;
   const who = typeof body.who === "string" ? body.who.trim() : "";
-  if (!who || who === SCAN_QR || who === SOMEONE_NEW || who === JUST_LOG) return null;
+  if (!who || [SCAN_QR, SOMEONE_NEW, JUST_LOG, JUST_LOG_OLD, ON_SPLITWISE].includes(who)) return null;
   const { data, error } = await db
     .from("merchants").select("name, upi_id").eq("name", who.slice(0, 100))
     .not("upi_id", "is", null).maybeSingle();
@@ -316,18 +322,27 @@ async function qrTextFor(db: any, body: Record<string, unknown>): Promise<unknow
   return data ? payeeQr(data.name, data.upi_id) : null;
 }
 
+// The link carries the payee, the name, the amount and the currency, and nothing else
+// from the QR [14 Dec 2026]. Passing the QR through whole failed on the phone: Google Pay
+// opened with the name and amount filled in and then declined the payment. A real QR
+// carries more than a payee -- `mode`, `sign`, `aid`, `orgid`, `purpose`, merchant codes
+// -- and several of them describe or sign the QR as it was printed; adding an amount to a
+// signed or secure-mode QR produces a request that no longer matches its own signature.
+// The four fields below are the plain person-to-person request, the shape a UPI ID typed
+// by hand produces.
 function googlePayUrl(qr: UpiQr, amountMinor: number): string {
-  const rest = qr.raw.slice("upi://".length); // "pay?pa=..."
-  if (qr.amountMinor !== null) return "gpay://upi/" + rest;
+  const pn = qr.name ?? qr.upiId;
+  return "gpay://upi/pay?pa=" + encodeURIComponent(qr.upiId).replace(/%40/g, "@") +
+    "&pn=" + encodeURIComponent(pn) +
+    "&am=" + paiseToRupeesText(amountMinor) +
+    "&cu=INR";
+}
 
-  const q = rest.indexOf("?");
-  // Drop an empty `am=` so the link carries one amount, not two.
-  const parts = rest.slice(q + 1).split("&").filter((p) => p && !/^am=/i.test(p));
-  // am before cu, the order that was tested on the phone.
-  const hasCu = parts.some((p) => /^cu=/i.test(p));
-  parts.push("am=" + paiseToRupeesText(amountMinor));
-  if (!hasCu) parts.push("cu=INR");
-  return "gpay://upi/" + rest.slice(0, q + 1) + parts.join("&");
+// The names of the fields a scanned QR carried, never their values, so a payment Google
+// Pay declines can be matched against what its QR looked like.
+function qrFieldNames(raw: string): string {
+  const q = raw.indexOf("?");
+  return [...new URLSearchParams(raw.slice(q + 1)).keys()].join(",");
 }
 
 Deno.serve(async (req: Request): Promise<Response> => {
@@ -384,39 +399,15 @@ Deno.serve(async (req: Request): Promise<Response> => {
     { auth: { persistSession: false } },
   );
 
-  // ── Recent payees [0048]. Reads only. ──────────────────────────────────────
-  // "Pay someone" without a QR in hand. Google Pay can only be opened with an amount
-  // filled in when the link names a UPI ID, and the only UPI IDs Droplet knows are the
-  // ones scanned before. So the Shortcut offers the people and shops you paid most
-  // recently by QR, each carrying a QR-shaped string the rest of the flow treats exactly
-  // like a scan, plus "Without QR", which carries none and just opens Google Pay.
-  // "Scan QR" leads the list (also with no entry in qrs), so the Shortcut's first screen
-  // is this one list rather than a menu followed by a list: one tap fewer for a known
-  // payee, and a Shortcut with no menu block to build.
+  // ── The Shortcut's menu [0048]. Reads only. ──────────────────────────────────
+  // Four entries, served from here so the Shortcut's first screen needs no menu block of
+  // its own: Scan QR, Without QR (opens Google Pay to pick the person), Log (paid inside
+  // another app) and Log on Splitwise (someone else paid; your share, bank untouched). Until 14 Dec 2026 the people and shops paid most recently by QR
+  // sat between Scan QR and Without QR; they were taken out by request. A payee name sent
+  // as `who` still resolves through qrTextFor, so an older Shortcut keeps working. `qrs`
+  // stays in the reply, empty, for the same reason.
   if (body.payees === true) {
-    try {
-      const { data: rows, error } = await db
-        .from("transactions")
-        .select("merchant_id, merchants!inner(name, upi_id)")
-        .not("merchants.upi_id", "is", null)
-        .order("occurred_at", { ascending: false })
-        .limit(300);
-      if (error) throw error;
-
-      const names: string[] = [];
-      const qrs: Record<string, string> = {};
-      for (const r of (rows ?? []) as { merchants: { name: string; upi_id: string } }[]) {
-        const m = r.merchants;
-        if (!m?.upi_id || m.name in qrs || m.name === SOMEONE_NEW || m.name === SCAN_QR || m.name === JUST_LOG) continue;
-        names.push(m.name);
-        qrs[m.name] = payeeQr(m.name, m.upi_id);
-        if (names.length === MAX_RECENT_PAYEES) break;
-      }
-      return json(200, { ok: true, names: [SCAN_QR, ...names, SOMEONE_NEW, JUST_LOG], qrs });
-    } catch (e) {
-      console.error("payees failed:", e instanceof Error ? e.message : String(e));
-      return fail(500, "internal");
-    }
+    return json(200, { ok: true, names: [SCAN_QR, SOMEONE_NEW, JUST_LOG, ON_SPLITWISE], qrs: {} });
   }
 
   // ── Lookup [0048]. Reads only. ─────────────────────────────────────────────
@@ -541,6 +532,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
     if (typeof body.affects_balance !== "boolean") return fail(400, "invalid_amount");
     affectsBalance = body.affects_balance;
   }
+  const onSplitwise = body.who === ON_SPLITWISE;
+  if (onSplitwise) {
+    if (direction !== "debit") return fail(400, "invalid_amount");
+    affectsBalance = false;
+  }
 
   // Whether an incoming payment is someone squaring up what they owed you [0015].
   // A credit that is not a settlement -- a stipend, a gift, a reimbursement for
@@ -578,11 +574,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   }
   const payUrl = qr ? googlePayUrl(qr, amountMinor) : null;
+  if (qr) console.log("qr fields:", qrFieldNames(qr.raw));
   // What the Shortcut opens next: Google Pay at the payee and amount; for Without QR,
   // Google Pay itself, to pick them there (tested: gpay:// opens it, 13 Dec 2026); for
-  // Just log, nothing, and the Shortcut shows `message` instead.
+  // Log and Log on Splitwise, nothing, and the Shortcut shows `message` instead.
   const openUrl = payUrl ?? (body.who === SOMEONE_NEW ? "gpay://" : null);
-  const message = `Logged ₹${paiseToRupeesText(amountMinor)} · ${categoryName}`;
+  const message = `Logged ₹${paiseToRupeesText(amountMinor)} · ${categoryName}` +
+    (onSplitwise ? " · on Splitwise" : "");
 
   try {
     // ── 3. Semantics. ───────────────────────────────────────────────────────

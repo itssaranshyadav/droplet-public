@@ -52,9 +52,9 @@ Droplet is built for one iPhone. Logging goes through an iOS Shortcut on the Act
 My bank sends no email and no reliable SMS for UPI payments, and iOS won't let a Shortcut read Google Pay's notifications, so nothing can be read after paying. So logging happens just before paying instead. Press the Action Button and pick from one list:
 
 - **Scan QR**: scan, type the amount (pre-filled if the shop's QR has one), pick a category (the payee's last one is on top). Droplet saves it and opens Google Pay with the payee and amount filled in. You enter your PIN.
-- **Someone paid before**: same, without scanning.
 - **Without QR**: saves it and opens Google Pay to pick the person.
-- **Just log**: for payments inside Zomato, Swiggy and the like. Saves it, opens nothing.
+- **Log**: for payments inside Zomato, Swiggy and the like. Saves it as money out of the bank, opens nothing.
+- **Log on Splitwise**: for a bill someone else paid. Saves your share without touching the bank balance; what you're owed falls by it.
 
 The server does the thinking (QR parsing, the Google Pay link, learned categories), so the Shortcut stays about 26 lines. Shortcuts can't be installed from a file without a Mac, so it's built by hand: step by step in `docs/ingest-contract.md`. A payment cancelled in Google Pay leaves a row to delete, because Google Pay doesn't tell the Shortcut.
 

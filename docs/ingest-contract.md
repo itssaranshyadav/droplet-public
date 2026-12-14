@@ -235,12 +235,16 @@ exactly as any Shortcut row: discretionary, `source = 'shortcut'`. The payee's
 `merchants.default_category_id` becomes this payment's category. The response adds:
 
 ```jsonc
-{ "payee": "Shop", "pay_url": "gpay://upi/pay?pa=shop@ybl&pn=Shop&am=120.50" }
+{ "payee": "Shop", "pay_url": "gpay://upi/pay?pa=shop@ybl&pn=Shop&am=120.50&cu=INR" }
 ```
 
-`pay_url` is the QR text with `upi://` replaced by `gpay://upi/`, and `&am=<amount>&cu=INR`
-appended when the QR had no amount (an empty `am=` is dropped first; an existing `cu` is
-kept). Nothing else in the QR is re-encoded or removed.
+`pay_url` is `gpay://upi/pay?pa=<upi id>&pn=<name>&am=<amount>&cu=INR`, built from the
+QR's `pa` and `pn` and the logged amount, and nothing else from the QR [14 Dec 2026]. Until
+then it was the QR text passed through whole with the amount appended, and Google Pay
+opened with the payee and amount filled in and then declined the payment: a real QR carries
+`mode`, `sign`, `aid`, `purpose` and merchant codes that describe or sign it as printed.
+Each log writes the QR's field names, never their values, to the function log as
+`qr fields:`, so a declined payment can be matched against what its QR carried.
 
 | Status | `error` | When |
 |---|---|---|
@@ -254,16 +258,16 @@ or you back out, delete the row in the app.
 
 Lookup and log both take `who`, the name picked from the payee list, beside `qr`. A
 non-empty `qr` wins; otherwise a known payee's name stands for its QR, and `Scan QR`,
-`Without QR` and `Just log` stand for none. The Shortcut sends both every time, one
+`Without QR`, `Log` and `Log on Splitwise` stand for none. The Shortcut sends both every time, one
 empty, which is what keeps it free of branches.
 
 A successful log also returns `open_url` — the Google Pay link for a QR or known payee,
 `gpay://` for `Without QR` (opens Google Pay to pick them there; tested 13 Dec 2026),
-absent for `Just log` — and `message`, "Logged ₹450.00 · Food". Every failure carries
+absent for `Log` and `Log on Splitwise` — and `message`, "Logged ₹450.00 · Food". Every failure carries
 `message` too, "Not saved: <error>", so the Shortcut's last step is: open `open_url` if
 there is one, otherwise show `message`.
 
-### Recent payees (reads only)
+### The menu (reads only)
 
 ```jsonc
 { "payees": true }
@@ -271,24 +275,25 @@ there is one, otherwise show `message`.
 
 ```jsonc
 { "ok": true,
-  "names": ["Scan QR", "Asha R", "Corner Cafe", "Without QR", "Just log"],
-  "qrs": { "Asha R": "upi://pay?pa=asha.r@okexample&pn=Asha%20R", "Corner Cafe": "upi://pay?pa=…" } }
+  "names": ["Scan QR", "Without QR", "Log", "Log on Splitwise"],
+  "qrs": {} }
 ```
 
-`Scan QR`, then up to 12 payees, most recently paid first, from merchants with a UPI ID,
-then `Without QR`, then `Just log`. None of those three has an entry in `qrs`. `Just log`
-is for a payment made inside another app (Zomato, Swiggy, Blinkit): it logs and opens
-nothing. The list is
-the Shortcut's first screen, so a known payee is one tap. Each `qrs` value is shaped like a scanned QR,
-so the rest of the flow treats a picked payee exactly like a scan and Google Pay opens with
-the amount filled in. Google Pay can only fill in an amount when the link names a UPI ID,
-and the only UPI IDs Droplet knows are the ones scanned before: someone never scanned is
-`Without QR`, and Google Pay opens without them.
+Four entries, the Shortcut's first screen. `Without QR` opens Google Pay to pick the person
+there, with no amount: Google Pay can only fill in an amount when the link names a UPI ID.
+`Log` is for a payment made inside another app (Zomato, Swiggy, Blinkit): it logs and
+opens nothing (it was `Just log` until 14 Dec 2026, and that name is still accepted).
+`Log on Splitwise` is for a bill someone else paid: it logs the amount as your share with
+`affects_balance` false, so the bank does not move and what you're owed falls by it, and
+opens nothing. Its `message` ends "· on Splitwise". Until 14 Dec 2026 up to 12 recently scanned payees sat between `Scan QR` and
+`Without QR`, each with a QR-shaped string in `qrs`; they were removed by request. A payee
+name sent as `who` still resolves, and `qrs` stays in the reply, empty, so an older Shortcut
+keeps working.
 
 ### Building the Shortcut
 
 The iPhone has one Action Button, so one Shortcut, **Pay**, covers every payment. Every
-payment is Google Pay for now (13 Dec 2026); every path but `Just log` ends there. How you
+payment is Google Pay for now (13 Dec 2026); every path but the two Log entries ends there. How you
 pay comes first, then amount, then category: a payee known before the category list is
 what lets its last category sit on top, and a bill QR's amount arrives pre-typed. The
 Shortcut is kept short on purpose: everything that can be decided on the server is

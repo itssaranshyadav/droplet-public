@@ -203,12 +203,20 @@ const CASES = [
     run: () => json(JSON.stringify({ lookup: true, qr: `upi://pay?pa=${TEST_UPI}&pn=ingest-test` })),
     also: (b) => b.category === "Groceries" && b.categories[0] === "Groceries"
       ? null : `learned category not offered first: ${JSON.stringify(b)}` },
-  { n: "payee list: Scan QR first, the one just paid next, Without QR, Just log last", status: 200,
+  { n: "menu: exactly Scan QR, Without QR, Log, Log on Splitwise", status: 200,
     run: () => json(JSON.stringify({ payees: true })),
-    also: (b) => Array.isArray(b.names) && b.names[0] === "Scan QR" && b.names.at(-2) === "Without QR" && b.names.at(-1) === "Just log"
-      && Object.values(b.qrs ?? {}).some((q) => q.includes(`pa=${TEST_UPI}&`))
-      && !("Without QR" in b.qrs) && !("Just log" in b.qrs)
-      ? null : `unexpected payees: ${JSON.stringify(b)}` },
+    also: (b) => JSON.stringify(b.names) === JSON.stringify(["Scan QR", "Without QR", "Log", "Log on Splitwise"])
+      ? null : `unexpected menu: ${JSON.stringify(b)}` },
+  { n: "Log on Splitwise: bank untouched, opens nothing", status: 200, writes: true,
+    run: () => json(JSON.stringify({ amount: 14, category: "Food", note: "ingest-test",
+                                     who: "Log on Splitwise", qr: "" })),
+    also: (b) => b.affects_balance === false && !b.open_url && b.message === "Logged ₹14.00 · Food · on Splitwise"
+      ? null : `unexpected response: ${JSON.stringify(b)}` },
+  { n: "a QR's extra fields stay out of the Google Pay link", status: 200, writes: true,
+    run: () => json(JSON.stringify({ amount: 12.5, category: "Groceries", note: "ingest-test",
+                                     qr: `upi://pay?pa=${TEST_UPI}&pn=ingest-test&mc=5411&mode=02&purpose=00&sign=abc` })),
+    also: (b) => b.pay_url === `gpay://upi/pay?pa=${TEST_UPI}&pn=ingest-test&am=12.50&cu=INR`
+      ? null : `unexpected link: ${JSON.stringify(b)}` },
   { n: "Without QR: logs, and opens Google Pay itself", status: 200, writes: true,
     run: () => json(JSON.stringify({ amount: 13, category: "Misc", note: "ingest-test",
                                      who: "Without QR", qr: "" })),
