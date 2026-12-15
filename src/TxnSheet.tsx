@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { dmy, inrExact, istDate, istTime, mondayOf, num, twoDecimals, weekday } from "./money";
-import { deleteCommittedPayment, deleteTransaction, fetchPaymentCommitment,
+import { changeTransactionDate, deleteCommittedPayment, deleteTransaction, fetchPaymentCommitment,
          logTransaction, updateAmount, updateShare,
          type PaymentCommitment, type Txn } from "./api";
 import { settlementReceived } from "./settle";
@@ -81,7 +81,7 @@ export default function TxnSheet({ t, startsOn, onClose, onSaved }: {
             <span>Correct this entry</span>
             <Icon name="down" />
           </button>
-          {panel === "correct" && <Correct t={t} onSaved={onSaved} onGone={onClose} />}
+          {panel === "correct" && <Correct t={t} startsOn={startsOn} onSaved={onSaved} onGone={onClose} />}
         </>
       )}
 
@@ -188,9 +188,15 @@ function explain(t: Txn, inWeeks: boolean): string | null {
 
    Delete asks first. It is the only irreversible thing in the app, the row is
    often one tap from a mis-typed amount, and the nightly backup is up to
-   24 hours stale.                                                            */
-function Correct({ t, onSaved, onGone }: {
-  t: Txn; onSaved: () => void; onGone: () => void;
+   24 hours stale.
+
+   The date moves too [0049]. Only the day: the time of day is kept, so a row
+   keeps its place within a day. Its week follows the date by itself, because
+   every week is computed from occurred_at, and the line under the field says
+   which week that is before Save. A row a recurring rule posted keeps its date
+   (Income and balance_on read it as the rule's occurrence), so it has no field. */
+function Correct({ t, startsOn, onSaved, onGone }: {
+  t: Txn; startsOn: string; onSaved: () => void; onGone: () => void;
 }) {
   const amt = num(t.amount_minor);
   const share = num(t.my_share_minor);
@@ -198,6 +204,12 @@ function Correct({ t, onSaved, onGone }: {
   // amount here rather than being asked for.
   const tracks = !t.is_discretionary;
   const [amount, setAmount] = useState((amt / 100).toFixed(2));
+  const origDate = istDate(t.occurred_at);
+  const today = istDate(new Date().toISOString());
+  const canMove = !t.recurring_rule_id;
+  const [date, setDate] = useState(origDate);
+  const dateOk = /^\d{4}-\d{2}-\d{2}$/.test(date) && date <= today;
+  const moved = dateOk && date !== origDate;
   const [value, setValue] = useState((share / 100).toFixed(2));
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -231,7 +243,7 @@ function Correct({ t, onSaved, onGone }: {
   const v = tracks ? a : Number(value);
   const amountOk = twoDecimals(amount) && Number.isFinite(a) && a >= 0;
   const shareOk = tracks || (twoDecimals(value) && Number.isFinite(v) && v >= 0);
-  const valid = amountOk && shareOk;
+  const valid = amountOk && shareOk && (!canMove || dateOk);
   // What the share will actually become, which is not always what is typed.
   const effectiveShare = valid && v > a ? a : v;
   const clamped = valid && !tracks && v > a;
@@ -246,6 +258,7 @@ function Correct({ t, onSaved, onGone }: {
       // already corrected by the time updateShare runs and cannot be rejected.
       if (Math.round(a * 100) !== amt) await updateAmount(t.id, a, Math.round(v * 100));
       if (Math.round(effectiveShare * 100) !== share) await updateShare(t.id, effectiveShare);
+      if (canMove && moved) await changeTransactionDate(t.id, date);
       setMsg({ ok: true, text: "Saved" });
       onSaved();
     } catch (err) {
@@ -296,6 +309,24 @@ function Correct({ t, onSaved, onGone }: {
               + "no week — only your balance."}
         </p>
       )}
+      {canMove && (
+        <>
+          <label className="label" htmlFor="date-edit">Date</label>
+          <input id="date-edit" className="input" type="date" value={date} max={today}
+                 onChange={(e) => setDate((e.target as HTMLInputElement).value)} />
+          {moved && (
+            <p className="sub">
+              {t.counts_spend
+                ? date >= startsOn
+                  ? `Counts toward the week of ${dmy(mondayOf(date))} instead.`
+                  : "Before your usual week starts counting, so it will count toward no week."
+                : "It moves to that day. It isn't in any week either way."}
+            </p>
+          )}
+          {!dateOk && date !== "" && <p className="foot err">Pick a day up to today.</p>}
+        </>
+      )}
+
       {clamped && (
         <p className="sub">
           Share drops to {inrExact(Math.round(a * 100))}. It cannot exceed the amount.

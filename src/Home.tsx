@@ -147,6 +147,15 @@ export default function Home({ email }: { email: string }) {
 
   const saved = () => void load(true);
   const ok = state.s === "ok" ? state : null;
+
+  // An open transaction follows the reload, so a correction shows at once: a new date
+  // and its "Counts toward" week, a new amount [0049]. Kept as it was if the row has left
+  // the fetch window or was deleted (the sheet closes itself on delete).
+  const freshTxns = ok?.txns;
+  useEffect(() => {
+    if (!freshTxns) return;
+    setDetail((d) => (d ? freshTxns.find((x) => x.id === d.id) ?? d : d));
+  }, [freshTxns]);
   const title = TABS.find(([id]) => id === tab)![1];
 
   return (

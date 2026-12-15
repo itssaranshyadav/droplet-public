@@ -361,6 +361,19 @@ export async function updateAmount(id: string, rupees: number, shareMinor: numbe
   if (error) throw new Error(error.message);
 }
 
+/* Moving a row to another day [0049]. The database keeps the time of day, caps a row moved
+   to today at now, and refuses a future date, a date at or before the account's opening
+   balance, a transfer leg and a row a recurring rule posted. Its week follows the date:
+   every week is computed from occurred_at, so nothing else needs telling. `date` is the
+   IST calendar day, YYYY-MM-DD. */
+export async function changeTransactionDate(id: string, date: string): Promise<void> {
+  const { error } = await supabase.rpc("change_transaction_date", { p_id: id, p_date: date });
+  if (error) {
+    const m = error.message;
+    throw new Error(m ? m.charAt(0).toUpperCase() + m.slice(1) + "." : "Could not change the date.");
+  }
+}
+
 export async function deleteTransaction(id: string): Promise<void> {
   const { error } = await supabase.from("transactions").delete().eq("id", id);
   if (error) {

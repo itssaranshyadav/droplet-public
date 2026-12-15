@@ -2436,6 +2436,78 @@ insert into _r (line) select chk('[0045] a stopped series writes nothing more', 
 insert into _r (line) select chk('[0045] shared rental rows written by a series stay payable on Splitwise',
   (select count(*) from planned_transactions where name like 'Shared rental%' and not splitwise_payable), 0::bigint);
 
+-- ── [0049] Changing a transaction's date ───────────────────────────────────────────
+-- A Food debit dated yesterday 13:00 IST, moved fourteen days back: the week it left falls
+-- by its share and the week it joins rises by it; the bank, the Splitwise position and the
+-- time of day do not move. Deltas from figures read on the spot, like the blocks above.
+-- [FIX-1]'s fixture anchored the spending account at 20:00 yesterday; put it forty days
+-- back for this block, so both dates sit after it (rolled back with everything else).
+update accounts set opening_balance_as_of = ist(-40, '00:00') where role = 'spending' and is_active;
+create temp table _t49 as
+  with ins as (
+    insert into transactions (occurred_at, amount_minor, my_share_minor, direction,
+                              source, account_id, category_id)
+    select ist(-1, '13:00'), 32100, 32100, 'debit', 'app', a.id, c.id
+    from accounts a, categories c where a.role = 'spending' and a.is_active and c.name = 'Food'
+    returning id)
+  select id from ins;
+create temp table _w49 as select
+  date_trunc('week', ist(-1, '13:00') at time zone 'Asia/Kolkata')::date as w_from,
+  date_trunc('week', ist(-15, '13:00') at time zone 'Asia/Kolkata')::date as w_to;
+create temp table _b49 as select
+  (select spend_minor from v_spend_week where week_start = (select w_from from _w49)) as s_from,
+  (select spend_minor from v_spend_week where week_start = (select w_to from _w49)) as s_to,
+  (select balance_minor from v_account_balance where role = 'spending') as bal,
+  (select expected_minor from v_splitwise_position) as pos;
+do $$
+declare tid uuid := (select id from _t49);
+begin
+  set local role authenticated;
+  perform change_transaction_date(tid, (now() at time zone 'Asia/Kolkata')::date - 15);
+  reset role;
+end $$;
+insert into _r (line) select chk('[0049] the week it left falls by its share',
+  (select spend_minor from v_spend_week where week_start = (select w_from from _w49)) - (select s_from from _b49), -32100);
+insert into _r (line) select chk('[0049] the week it joins rises by its share',
+  (select spend_minor from v_spend_week where week_start = (select w_to from _w49)) - (select s_to from _b49), 32100);
+insert into _r (line) select chk('[0049] the bank balance does not move',
+  (select balance_minor from v_account_balance where role = 'spending') - (select bal from _b49), 0);
+insert into _r (line) select chk('[0049] the Splitwise position does not move',
+  (select expected_minor from v_splitwise_position) - (select pos from _b49), 0);
+insert into _r (line) select chk('[0049] the time of day is kept, the day moves',
+  (select count(*) from transactions where id = (select id from _t49)
+     and occurred_at = ist(-15, '13:00')), 1);
+
+-- Moved to today at a time still to come: stamped now, so the balance still counts it.
+update transactions set occurred_at = ist(-3, '23:59') where id = (select id from _t49);
+select change_transaction_date((select id from _t49), (now() at time zone 'Asia/Kolkata')::date);
+insert into _r (line) select chk('[0049] today at a later hour is capped at now',
+  (select count(*) from transactions where id = (select id from _t49) and occurred_at <= now()
+     and (occurred_at at time zone 'Asia/Kolkata')::date = (now() at time zone 'Asia/Kolkata')::date), 1);
+
+create or replace function pg_temp.refused49(p_id uuid, p_date date) returns int
+language plpgsql as $$
+begin
+  perform change_transaction_date(p_id, p_date);
+  return 0;
+exception when others then
+  return 1;
+end $$;
+insert into _r (line) select chk('[0049] a future date is refused',
+  pg_temp.refused49((select id from _t49), (now() at time zone 'Asia/Kolkata')::date + 1), 1);
+insert into _r (line) select chk('[0049] a date at or before the opening anchor is refused',
+  pg_temp.refused49((select id from _t49),
+    (select (opening_balance_as_of at time zone 'Asia/Kolkata')::date - 1
+     from accounts where role = 'spending' and is_active)), 1);
+select transfer_to_savings('1.00');
+insert into _r (line) select chk('[0049] a transfer leg is refused',
+  pg_temp.refused49((select id from transactions where is_transfer order by created_at desc limit 1),
+    (now() at time zone 'Asia/Kolkata')::date - 1), 1);
+insert into _r (line) select chk('[0049] a row a recurring rule posted is refused',
+  pg_temp.refused49((select id from transactions where recurring_rule_id is not null
+                     order by occurred_at desc limit 1),
+    (now() at time zone 'Asia/Kolkata')::date - 1), 1);
+
 -- One result set, so every assertion is visible whichever client runs this.
 
 select line from _r order by seq;
