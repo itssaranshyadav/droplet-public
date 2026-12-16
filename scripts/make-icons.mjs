@@ -2,7 +2,10 @@
 //
 //   node scripts/make-icons.mjs [outdir]
 //
-// White rupee on black. Three sizes: 180 is the apple-touch-icon and the only
+// A white rupee in liquid glass on black [16 Dec 2026]: a translucent body,
+// light gathered along every edge, a crisp lip on the upper left, a glossy
+// band across the top and a soft glow thrown on the ground. Until then it was
+// a flat white rupee on black; colour and glyph are unchanged. Three sizes: 180 is the apple-touch-icon and the only
 // one iOS reads for the Home Screen; 192 and 512 are what the manifest offers
 // Android and the install prompts.
 //
@@ -48,33 +51,108 @@ await page.setContent("<canvas id=c></canvas>");
 const results = await page.evaluate(
   async ({ glyph, fonts, weight, fill, sizes }) => {
     const draw = (size) => {
-      const cv = document.createElement("canvas");
-      cv.width = cv.height = size;
-      const g = cv.getContext("2d");
-      g.fillStyle = "#000000";
-      g.fillRect(0, 0, size, size);
+      const layer = () => {
+        const c = document.createElement("canvas");
+        c.width = c.height = size;
+        return [c, c.getContext("2d")];
+      };
+      const s = size / 512; // every offset and blur below is drawn for 512
+
+      // The glyph as a plain white mask. Everything glassy is built from it.
+      const [mc, mg] = layer();
 
       // Measure at a reference size, then scale linearly to the size that makes
       // the larger ink dimension equal fill * size.
       const REF = 100;
-      g.font = `${weight} ${REF}px ${fonts}`;
-      const m0 = g.measureText(glyph);
+      mg.font = `${weight} ${REF}px ${fonts}`;
+      const m0 = mg.measureText(glyph);
       const w0 = m0.actualBoundingBoxLeft + m0.actualBoundingBoxRight;
       const h0 = m0.actualBoundingBoxAscent + m0.actualBoundingBoxDescent;
       const px = (fill * size) / (Math.max(w0, h0) / REF);
 
-      g.font = `${weight} ${px}px ${fonts}`;
-      const m = g.measureText(glyph);
+      mg.font = `${weight} ${px}px ${fonts}`;
+      const m = mg.measureText(glyph);
       // Ink spans x-left .. x+right and y-ascent .. y+descent, so put its
       // midpoint on the canvas midpoint.
       const x = size / 2 - (m.actualBoundingBoxRight - m.actualBoundingBoxLeft) / 2;
       const y = size / 2 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2;
-      g.fillStyle = "#FFFFFF";
-      g.fillText(glyph, x, y);
+      const top = y - m.actualBoundingBoxAscent;
+      const bottom = y + m.actualBoundingBoxDescent;
+      mg.fillStyle = "#FFFFFF";
+      mg.fillText(glyph, x, y);
+
+      // The glyph's edge, offset by (dx, dy), kept only inside the glyph and
+      // blurred: a rim of light or shade on the side the offset points away from.
+      const rim = (dx, dy, blur, colour) => {
+        const [hc, hg] = layer();
+        hg.fillStyle = colour;
+        hg.fillRect(0, 0, size, size);
+        hg.globalCompositeOperation = "destination-out";
+        hg.drawImage(mc, dx * s, dy * s);
+        const [rc, rg] = layer();
+        rg.filter = `blur(${blur * s}px)`;
+        rg.drawImage(hc, 0, 0);
+        rg.filter = "none";
+        rg.globalCompositeOperation = "destination-in";
+        rg.drawImage(mc, 0, 0);
+        return rc;
+      };
+
+      const [cv, g] = layer();
+
+      // Ground: still black, lifted just enough in the middle for glass to have
+      // something to sit on.
+      const bg = g.createRadialGradient(size / 2, size * 0.42, 0, size / 2, size / 2, size * 0.72);
+      bg.addColorStop(0, "#161616");
+      bg.addColorStop(1, "#000000");
+      g.fillStyle = bg;
+      g.fillRect(0, 0, size, size);
+
+      // Light the glass throws onto the ground below it.
+      g.filter = `blur(${28 * s}px)`;
+      g.globalAlpha = 0.3;
+      g.drawImage(mc, 0, 14 * s);
+      g.filter = "none";
+      g.globalAlpha = 1;
+
+      // Body: translucent white, frostier at the top, clearer at the bottom.
+      const [bc, bgc] = layer();
+      bgc.drawImage(mc, 0, 0);
+      bgc.globalCompositeOperation = "source-in";
+      const body = bgc.createLinearGradient(0, top, 0, bottom);
+      body.addColorStop(0, "rgba(255,255,255,0.94)");
+      body.addColorStop(0.5, "rgba(240,244,250,0.74)");
+      body.addColorStop(1, "rgba(226,232,242,0.62)");
+      bgc.fillStyle = body;
+      bgc.fillRect(0, 0, size, size);
+      bgc.globalCompositeOperation = "source-atop";
+
+      // Volume: a soft shade pooled toward the lower right.
+      bgc.globalAlpha = 0.28;
+      bgc.drawImage(rim(-12, -14, 16, "#000000"), 0, 0);
+      // Refraction: light gathering along every edge, as in thick glass.
+      bgc.globalAlpha = 0.9;
+      bgc.drawImage(rim(0, 0, 7, "#FFFFFF"), 0, 0);
+      // A crisp lip on the upper-left edges where the light comes from.
+      bgc.globalAlpha = 1;
+      bgc.drawImage(rim(4, 5, 1.2, "#FFFFFF"), 0, 0);
+
+      // Specular sheen: a glossy band across the upper half, hard-edged
+      // below like a reflection on a curved surface.
+      const sheen = bgc.createLinearGradient(x, top, x + px * 0.45, top + px * 0.6);
+      sheen.addColorStop(0, "rgba(255,255,255,0.65)");
+      sheen.addColorStop(0.5, "rgba(255,255,255,0.22)");
+      sheen.addColorStop(0.51, "rgba(255,255,255,0)");
+      sheen.addColorStop(1, "rgba(255,255,255,0)");
+      bgc.fillStyle = sheen;
+      bgc.fillRect(0, 0, size, size);
+
+      g.drawImage(bc, 0, 0);
 
       // Re-measure from pixels. This is the only check that can tell a real
-      // glyph from tofu, and a correct transform from a plausible one.
-      const d = g.getImageData(0, 0, size, size).data;
+      // glyph from tofu, and a correct transform from a plausible one. It reads
+      // the mask: the glass's glow is meant to spill past the glyph.
+      const d = mg.getImageData(0, 0, size, size).data;
       let x0 = size, y0 = size, x1 = -1, y1 = -1;
       for (let py = 0; py < size; py++) {
         for (let pxi = 0; pxi < size; pxi++) {
