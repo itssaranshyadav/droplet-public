@@ -374,6 +374,14 @@ export async function changeTransactionDate(id: string, date: string): Promise<v
   }
 }
 
+/* Make a logged expense a one-off, or an ordinary expense again [0050]. On writes the
+   planned row and links the payment; off unlinks it and removes that planned row. The
+   payment itself, its amount, date and share, never change. */
+export async function setOneOff(id: string, on: boolean): Promise<void> {
+  const { error } = await supabase.rpc("set_one_off", { p_txn: id, p_on: on });
+  if (error) throw new Error(error.message || "Could not change it.");
+}
+
 export async function deleteTransaction(id: string): Promise<void> {
   const { error } = await supabase.from("transactions").delete().eq("id", id);
   if (error) {

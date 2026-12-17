@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { dmy, inrExact, istDate, istTime, mondayOf, num, twoDecimals, weekday } from "./money";
 import { changeTransactionDate, deleteCommittedPayment, deleteTransaction, fetchPaymentCommitment,
-         logTransaction, updateAmount, updateShare,
+         logTransaction, setOneOff, updateAmount, updateShare,
          type PaymentCommitment, type Txn } from "./api";
 import { settlementReceived } from "./settle";
 import { Effects, Glyph, Icon } from "./Bits";
@@ -34,6 +34,9 @@ export default function TxnSheet({ t, startsOn, onClose, onSaved }: {
   // pair unbalanced, and nothing in the app can write the other half.
   const canCorrect = !t.is_transfer;
   const canPayBack = t.is_discretionary && t.affects_balance && amt > share;
+  // Money going out that no recurring rule posted, and with a share to commit [0050].
+  const canOneOff = t.direction === "debit" && !t.is_transfer && !t.recurring_rule_id
+    && share > 0;
 
   return (
     <Sheet onClose={onClose} title={t.note ?? t.category_name ?? "Transaction"}
@@ -70,6 +73,8 @@ export default function TxnSheet({ t, startsOn, onClose, onSaved }: {
           {t.counts_spend && inWeeks ? `Week of ${dmy(mondayOf(d))}` : "Nothing"}
         </span></div>
 
+      {canOneOff && <OneOffSwitch t={t} onSaved={onSaved} />}
+
       {/* Only the rows whose behaviour is not obvious from the lines above. An
           ordinary expense would only repeat the Counts toward row. */}
       {explanation && <p className="why">{explanation}</p>}
@@ -102,6 +107,48 @@ export default function TxnSheet({ t, startsOn, onClose, onSaved }: {
         </>
       )}
     </Sheet>
+  );
+}
+
+/* One-off, as a switch [0050, 17 Dec 2026, by request: "Just a toggle... like Apple's
+   toggles in the settings"]. A payment logged through the Shortcut arrives discretionary
+   [invariant 3]; this is where it is reclassified after the fact. On takes it out of the
+   usual week [invariant 4], off puts it back; the bank, the share and the date stay. The
+   switch moves at once and goes back if the database refuses. */
+function OneOffSwitch({ t, onSaved }: { t: Txn; onSaved: () => void }) {
+  const [on, setOn] = useState(t.planned_transaction_id !== null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => { setOn(t.planned_transaction_id !== null); }, [t.planned_transaction_id]);
+
+  async function flip() {
+    if (busy) return;
+    const next = !on;
+    setOn(next);
+    setBusy(true);
+    setErr(null);
+    try {
+      await setOneOff(t.id, next);
+      onSaved();
+    } catch (e) {
+      setOn(!next);
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <div className="srow switchrow">
+        <span className="k" id={`oneoff-${t.id}`}>One-off</span>
+        <button type="button" role="switch" aria-checked={on} aria-labelledby={`oneoff-${t.id}`}
+                className="switch" disabled={busy} onClick={flip}>
+          <span className="knob" />
+        </button>
+      </div>
+      {err && <p className="foot err" role="status">{err}</p>}
+    </>
   );
 }
 

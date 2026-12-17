@@ -871,6 +871,48 @@ button.aside { color: var(--link); font-weight: 600; min-height: 44px; }
 
 .seg.period { margin-top: 22px; }
 
+/* An on/off switch shaped like iOS Settings' [0050, by request]: a 51×31 pill, a white
+   knob that slides, iOS green when on. Green here means "on", the one place it does not
+   mean money arriving -- the request named Apple's switch, and that is its colour. */
+.switchrow { align-items: center; padding: 6px 0; }
+.switch {
+  flex: none;
+  position: relative;
+  width: 51px;
+  height: 31px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--track);
+  transition: background-color 0.25s ease;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.switch::before { /* a 44px target around the 31px pill */
+  content: "";
+  position: absolute;
+  inset: -7px -4px;
+}
+.switch .knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 27px;
+  height: 27px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.15), 0 3px 1px rgba(0, 0, 0, 0.06);
+  transition: transform 0.25s cubic-bezier(0.3, 1.3, 0.6, 1);
+}
+.switch[aria-checked="true"] { background: #34C759; }
+.switch[aria-checked="true"] .knob { transform: translateX(20px); }
+.switch:disabled { opacity: 1; }
+.switch:focus-visible { outline: var(--line) solid var(--link); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) {
+  .switch, .switch .knob { transition: none; }
+}
+
 /* A tick box that is the whole row. */
 .toggle {
   display: flex;
