@@ -199,6 +199,14 @@ const MAX_QR = 1000;
 const UPI_ID = /^[a-z0-9._-]{1,256}@[a-z0-9.-]{2,64}$/;
 const RUPEES_TEXT = /^\d{1,7}(\.\d{1,2})?$/;
 
+// Open Google Pay's home screen and scan the QR there [16 Dec 2026, by request]. A
+// payment whose amount arrives in a link to a person is refused by Google Pay ("UPI limit
+// reached"), and a QR scanned in the Shortcut and scanned again in Google Pay is two
+// scans, so the Shortcut no longer scans at all: amount, category, log, then Google Pay.
+// "Without QR" and "Scan QR" are the names it replaced (16 Dec 2026), still accepted
+// from an older Shortcut: Without QR does exactly what GPay does, Scan QR with a QR
+// still gets the payee link.
+const GPAY = "GPay";
 const SOMEONE_NEW = "Without QR";
 const SCAN_QR = "Scan QR";
 // Paid inside another app (Zomato, Swiggy, Blinkit): log only, open nothing. Called
@@ -314,7 +322,7 @@ function payeeQr(name: string, upiId: string): string {
 async function qrTextFor(db: any, body: Record<string, unknown>): Promise<unknown> {
   if (body.qr !== undefined && body.qr !== null && body.qr !== "") return body.qr;
   const who = typeof body.who === "string" ? body.who.trim() : "";
-  if (!who || [SCAN_QR, SOMEONE_NEW, JUST_LOG, JUST_LOG_OLD, ON_SPLITWISE].includes(who)) return null;
+  if (!who || [GPAY, SCAN_QR, SOMEONE_NEW, JUST_LOG, JUST_LOG_OLD, ON_SPLITWISE].includes(who)) return null;
   const { data, error } = await db
     .from("merchants").select("name, upi_id").eq("name", who.slice(0, 100))
     .not("upi_id", "is", null).maybeSingle();
@@ -322,20 +330,29 @@ async function qrTextFor(db: any, body: Record<string, unknown>): Promise<unknow
   return data ? payeeQr(data.name, data.upi_id) : null;
 }
 
-// The link carries the payee, the name, the amount and the currency, and nothing else
-// from the QR [14 Dec 2026]. Passing the QR through whole failed on the phone: Google Pay
-// opened with the name and amount filled in and then declined the payment. A real QR
-// carries more than a payee -- `mode`, `sign`, `aid`, `orgid`, `purpose`, merchant codes
-// -- and several of them describe or sign the QR as it was printed; adding an amount to a
-// signed or secure-mode QR produces a request that no longer matches its own signature.
-// The four fields below are the plain person-to-person request, the shape a UPI ID typed
-// by hand produces.
-function googlePayUrl(qr: UpiQr, amountMinor: number): string {
+// The link carries the payee and the name, and the amount only when the QR itself fixed
+// one [15 Dec 2026]. Two shapes failed on the phone, both opening Google Pay with the name
+// and amount filled in and then refusing:
+//   - the QR passed through whole with an amount appended (until 14 Dec): a real QR
+//     carries `mode`, `sign`, `aid`, `purpose`, merchant codes, and adding an amount to a
+//     signed one makes a request that no longer matches its signature;
+//   - pa, pn, am and cu alone (14 Dec): a plain personal QR (pa, pn, aid) for ₹130 came
+//     back "UPI limit reached". Google Pay caps a person-to-person payment whose amount
+//     arrived in a link; ₹1 had gone through on 13 Dec, ₹130 did not.
+// So for a QR with no amount of its own the amount is typed in Google Pay, as it would be
+// after scanning there. The ledger still holds the amount typed in the Shortcut.
+function googlePayUrl(qr: UpiQr): string {
   const pn = qr.name ?? qr.upiId;
   return "gpay://upi/pay?pa=" + encodeURIComponent(qr.upiId).replace(/%40/g, "@") +
     "&pn=" + encodeURIComponent(pn) +
-    "&am=" + paiseToRupeesText(amountMinor) +
+    (qr.amountMinor !== null ? "&am=" + paiseToRupeesText(qr.amountMinor) : "") +
     "&cu=INR";
+}
+
+// "14 Dec" for a YYYY-MM-DD day, for the Shortcut's message.
+function shortDay(day: string): string {
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${Number(day.slice(8, 10))} ${months[Number(day.slice(5, 7)) - 1]}`;
 }
 
 // The names of the fields a scanned QR carried, never their values, so a payment Google
@@ -400,14 +417,15 @@ Deno.serve(async (req: Request): Promise<Response> => {
   );
 
   // ── The Shortcut's menu [0048]. Reads only. ──────────────────────────────────
-  // Four entries, served from here so the Shortcut's first screen needs no menu block of
-  // its own: Scan QR, Without QR (opens Google Pay to pick the person), Log (paid inside
-  // another app) and Log on Splitwise (someone else paid; your share, bank untouched). Until 14 Dec 2026 the people and shops paid most recently by QR
+  // Three entries, served from here so the Shortcut's first screen needs no menu block of
+  // its own: GPay (log, then Google Pay's home to scan there), Log (paid inside another
+  // app) and Log on Splitwise (someone else paid; your share, bank untouched). Scan QR and
+  // Without QR were the first two until 16 Dec 2026. Until 14 Dec 2026 the people and shops paid most recently by QR
   // sat between Scan QR and Without QR; they were taken out by request. A payee name sent
   // as `who` still resolves through qrTextFor, so an older Shortcut keeps working. `qrs`
   // stays in the reply, empty, for the same reason.
   if (body.payees === true) {
-    return json(200, { ok: true, names: [SCAN_QR, SOMEONE_NEW, JUST_LOG, ON_SPLITWISE], qrs: {} });
+    return json(200, { ok: true, names: [GPAY, JUST_LOG, ON_SPLITWISE], qrs: {} });
   }
 
   // ── Lookup [0048]. Reads only. ─────────────────────────────────────────────
@@ -510,6 +528,29 @@ Deno.serve(async (req: Request): Promise<Response> => {
     occurredAt = d.toISOString();
   }
 
+  // `date`, a day picked in the Shortcut for Log and Log on Splitwise [16 Dec 2026]:
+  // YYYY-MM-DD, IST. Today, or empty, is now. An earlier day keeps the current IST time of
+  // day, as moving a row in the app does [0049]. A later day is refused: it would be
+  // charged to a week not yet lived [0005]. `occurred_at`, when sent, wins.
+  let pickedDay: string | null = null;
+  if (!occurredAt && body.date !== undefined && body.date !== null && body.date !== "") {
+    if (typeof body.date !== "string") return fail(400, "invalid_date");
+    const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(body.date.trim());
+    if (!dm || !realDate(Number(dm[1]), Number(dm[2]), Number(dm[3]))) {
+      return fail(400, "invalid_date");
+    }
+    const day = `${dm[1]}-${dm[2]}-${dm[3]}`;
+    const istNow = new Date(Date.now() + 330 * 60 * 1000).toISOString();
+    const today = istNow.slice(0, 10);
+    if (day > today) return fail(400, "date_too_far_ahead");
+    if (day < today) {
+      const d = new Date(`${day}T${istNow.slice(11, 19)}+05:30`);
+      if (Date.now() - d.getTime() > MAX_BEHIND_MS) return fail(400, "date_too_far_behind");
+      occurredAt = d.toISOString();
+      pickedDay = day;
+    }
+  }
+
   // Idempotency. Optional and caller-supplied: two identical coffees on the same day are
   // two real expenses and must stay two rows, so the endpoint cannot dedupe by looking
   // at the values. A request_id makes the *retry* distinguishable from the second
@@ -573,14 +614,17 @@ Deno.serve(async (req: Request): Promise<Response> => {
       return fail(400, "amount_mismatch", { qr_amount: qr.amountMinor / 100 });
     }
   }
-  const payUrl = qr ? googlePayUrl(qr, amountMinor) : null;
+  const payUrl = qr ? googlePayUrl(qr) : null;
   if (qr) console.log("qr fields:", qrFieldNames(qr.raw));
-  // What the Shortcut opens next: Google Pay at the payee and amount; for Without QR,
-  // Google Pay itself, to pick them there (tested: gpay:// opens it, 13 Dec 2026); for
+  // What the Shortcut opens next: for a scanned QR (an older Shortcut), Google Pay at the
+  // payee; for GPay, Google Pay's home, to scan there (tested: gpay:// opens it, 13 Dec
+  // 2026); for
   // Log and Log on Splitwise, nothing, and the Shortcut shows `message` instead.
-  const openUrl = payUrl ?? (body.who === SOMEONE_NEW ? "gpay://" : null);
+  const openUrl = payUrl ??
+    (body.who === GPAY || body.who === SOMEONE_NEW ? "gpay://" : null);
   const message = `Logged ₹${paiseToRupeesText(amountMinor)} · ${categoryName}` +
-    (onSplitwise ? " · on Splitwise" : "");
+    (onSplitwise ? " · on Splitwise" : "") +
+    (pickedDay ? ` · ${shortDay(pickedDay)}` : "");
 
   try {
     // ── 3. Semantics. ───────────────────────────────────────────────────────

@@ -26,6 +26,10 @@ Content-Type: application/json
   "note":        "dosa",      // optional. Max 200 chars.
   "merchant":    "CTR",       // optional. Upserted into merchants by name.
   "occurred_at": "2026-08-25T13:04:00+05:30",  // optional. Defaults to now().
+  "date":        "2026-12-14",  // optional. A day only, IST, as the Pay Shortcut's date
+                              //   picker sends it [16 Dec 2026]. Today or "" is now; an
+                              //   earlier day keeps now's time of day; a later day is
+                              //   refused (date_too_far_ahead). occurred_at wins if both.
   "direction":   "debit",     // optional. "debit" | "credit". Defaults to "debit".
   "affects_balance": true,    // optional. Defaults to true. False means the money did
                               //   not move your account. Two shapes: a debit someone
@@ -201,8 +205,8 @@ the hidden `<input type="checkbox" switch>` haptic trick still fires on iOS 26.
 ## Pay and log: UPI QR [0048]
 
 A second Shortcut, on the Action Button, makes logging part of paying: it scans a UPI QR,
-logs the payment here, then opens Google Pay with the payee and amount already filled in.
-You enter your UPI PIN in Google Pay. Tested on the phone on 13 Dec 2026 with a ₹1
+logs the payment here, then opens Google Pay with the payee filled in. You type the amount
+there (unless the QR fixed one) and enter your UPI PIN. Tested on the phone on 13 Dec 2026 with a ₹1
 payment to a friend's personal QR: Google Pay opened with name and amount filled, and
 the payment went through.
 
@@ -235,14 +239,19 @@ exactly as any Shortcut row: discretionary, `source = 'shortcut'`. The payee's
 `merchants.default_category_id` becomes this payment's category. The response adds:
 
 ```jsonc
-{ "payee": "Shop", "pay_url": "gpay://upi/pay?pa=shop@ybl&pn=Shop&am=120.50&cu=INR" }
+{ "payee": "Shop", "pay_url": "gpay://upi/pay?pa=shop@ybl&pn=Shop&cu=INR" }
 ```
 
-`pay_url` is `gpay://upi/pay?pa=<upi id>&pn=<name>&am=<amount>&cu=INR`, built from the
-QR's `pa` and `pn` and the logged amount, and nothing else from the QR [14 Dec 2026]. Until
-then it was the QR text passed through whole with the amount appended, and Google Pay
-opened with the payee and amount filled in and then declined the payment: a real QR carries
-`mode`, `sign`, `aid`, `purpose` and merchant codes that describe or sign it as printed.
+`pay_url` is `gpay://upi/pay?pa=<upi id>&pn=<name>&cu=INR`, built from the QR's `pa` and
+`pn` and nothing else; `&am=` is added only when the QR itself fixes an amount
+[15 Dec 2026]. Two earlier shapes opened Google Pay with name and amount filled in and
+were then refused. The QR passed through whole with the amount appended (until 14 Dec):
+a real QR carries `mode`, `sign`, `aid`, `purpose` and merchant codes that describe or
+sign it as printed. Then `pa`, `pn`, `am`, `cu` alone (14 Dec): a plain personal QR for
+₹130 came back "UPI limit reached", which is how Google Pay refuses a person-to-person
+payment whose amount arrived in a link (the ₹1 test on 13 Dec went through). So the
+amount is typed in Google Pay, as it would be after scanning there, and the ledger keeps
+the amount typed in the Shortcut. If the two differ, correct the row in the app.
 Each log writes the QR's field names, never their values, to the function log as
 `qr fields:`, so a declined payment can be matched against what its QR carried.
 
@@ -275,27 +284,30 @@ there is one, otherwise show `message`.
 
 ```jsonc
 { "ok": true,
-  "names": ["Scan QR", "Without QR", "Log", "Log on Splitwise"],
+  "names": ["GPay", "Log", "Log on Splitwise"],
   "qrs": {} }
 ```
 
-Four entries, the Shortcut's first screen. `Without QR` opens Google Pay to pick the person
-there, with no amount: Google Pay can only fill in an amount when the link names a UPI ID.
-`Log` is for a payment made inside another app (Zomato, Swiggy, Blinkit): it logs and
-opens nothing (it was `Just log` until 14 Dec 2026, and that name is still accepted).
-`Log on Splitwise` is for a bill someone else paid: it logs the amount as your share with
-`affects_balance` false, so the bank does not move and what you're owed falls by it, and
-opens nothing. Its `message` ends "· on Splitwise". Until 14 Dec 2026 up to 12 recently scanned payees sat between `Scan QR` and
-`Without QR`, each with a QR-shaped string in `qrs`; they were removed by request. A payee
-name sent as `who` still resolves, and `qrs` stays in the reply, empty, so an older Shortcut
-keeps working.
+Three entries, the Shortcut's first screen [16 Dec 2026]. `GPay` logs, then opens Google
+Pay's home screen (`open_url` is `gpay://`), where you scan the QR inside Google Pay and
+type the amount there. The Shortcut no longer scans anything: a payment whose amount
+arrives in a link to a person came back "UPI limit reached", and scanning in the
+Shortcut and again in Google Pay is two scans. `Log` is for a payment made inside another
+app (Zomato, Swiggy, Blinkit): it logs and opens nothing (it was `Just log` until 14 Dec
+2026, and that name is still accepted). `Log on Splitwise` is for a bill someone else paid:
+it logs the amount as your share with `affects_balance` false, so the bank does not move
+and what you're owed falls by it, and opens nothing. Its `message` ends "· on Splitwise".
+Both Log entries take a `date`; one before today adds the day to `message`
+("Logged ₹450.00 · Food · 14 Dec").
+
+The menu was `Scan QR`, `Without QR`, `Log`, `Log on Splitwise` until 16 Dec 2026, and up
+to 12 recently scanned payees sat between the first two until 14 Dec. All of those names
+are still accepted from an older Shortcut: `Without QR` does what `GPay` does, a scanned
+`qr` still gets its payee link, and `qrs` stays in the reply, empty.
 
 ### Building the Shortcut
 
-The iPhone has one Action Button, so one Shortcut, **Pay**, covers every payment. Every
-payment is Google Pay for now (13 Dec 2026); every path but the two Log entries ends there. How you
-pay comes first, then amount, then category: a payee known before the category list is
-what lets its last category sit on top, and a bill QR's amount arrives pre-typed. The
+The iPhone has one Action Button, so one Shortcut, **Pay**, covers every payment. The
 Shortcut is kept short on purpose: everything that can be decided on the server is
 (13 Dec 2026), because a Shortcut cannot be installed from Windows and
 every box is built by hand.
@@ -306,15 +318,15 @@ Contents of URL twice.
 1. **Get Contents of URL** — POST, JSON `payees` (Boolean, true).
 2. **Get Dictionary Value** `names` in Contents of URL → **Choose from List** →
    **Set Variable** `Who`.
-3. **If** `Who` is `Scan QR`: **Scan QR or Barcode**, **Set Variable** `QR`. **End If**.
-4. **Get Contents of URL** — POST, JSON `lookup` (Boolean, true), `who` (Text, `Who`),
-   `qr` (Text, `QR`). **Set Variable** `Lookup`.
-5. **Get Dictionary Value** `amount` in `Lookup` → **Ask for Number** (decimals on,
-   Default Answer: Dictionary Value) → **Set Variable** `Amount`.
+3. **If** `Who` is not `GPay`: **Ask for Input** (Date, Default Answer: Current Date) →
+   **Format Date** (Custom, `yyyy-MM-dd`) → **Set Variable** `Day`. **End If**.
+4. **Get Contents of URL** — POST, JSON `lookup` (Boolean, true), `who` (Text, `Who`).
+   **Set Variable** `Lookup`.
+5. **Ask for Number** (decimals on) → **Set Variable** `Amount`.
 6. **Get Dictionary Value** `categories` in `Lookup` → **Choose from List** →
    **Set Variable** `Category`.
 7. **Get Contents of URL** — POST, JSON `amount` (Number, `Amount`), `category` (Text,
-   `Category`), `who` (Text, `Who`), `qr` (Text, `QR`). **Set Variable** `Result`.
+   `Category`), `who` (Text, `Who`), `date` (Text, `Day`). **Set Variable** `Result`.
 8. **Get Dictionary Value** `open_url` in `Result`. **If** it has any value: **Open URLs**.
    **Otherwise**: **Get Dictionary Value** `message` in `Result`, **Show Notification**.
    **End If**.

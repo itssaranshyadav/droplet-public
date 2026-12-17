@@ -197,15 +197,15 @@ const CASES = [
     run: () => json(JSON.stringify({ amount: 12.5, category: "Groceries", note: "ingest-test",
                                      qr: `upi://pay?pa=${TEST_UPI}&pn=ingest-test` })),
     also: (b) => b.payee === "ingest-test"
-      && b.pay_url === `gpay://upi/pay?pa=${TEST_UPI}&pn=ingest-test&am=12.50&cu=INR`
+      && b.pay_url === `gpay://upi/pay?pa=${TEST_UPI}&pn=ingest-test&cu=INR`
       ? null : `unexpected response: ${JSON.stringify(b)}` },
   { n: "the payee's category is offered first next time", status: 200,
     run: () => json(JSON.stringify({ lookup: true, qr: `upi://pay?pa=${TEST_UPI}&pn=ingest-test` })),
     also: (b) => b.category === "Groceries" && b.categories[0] === "Groceries"
       ? null : `learned category not offered first: ${JSON.stringify(b)}` },
-  { n: "menu: exactly Scan QR, Without QR, Log, Log on Splitwise", status: 200,
+  { n: "menu: exactly GPay, Log, Log on Splitwise", status: 200,
     run: () => json(JSON.stringify({ payees: true })),
-    also: (b) => JSON.stringify(b.names) === JSON.stringify(["Scan QR", "Without QR", "Log", "Log on Splitwise"])
+    also: (b) => JSON.stringify(b.names) === JSON.stringify(["GPay", "Log", "Log on Splitwise"])
       ? null : `unexpected menu: ${JSON.stringify(b)}` },
   { n: "Log on Splitwise: bank untouched, opens nothing", status: 200, writes: true,
     run: () => json(JSON.stringify({ amount: 14, category: "Food", note: "ingest-test",
@@ -215,8 +215,41 @@ const CASES = [
   { n: "a QR's extra fields stay out of the Google Pay link", status: 200, writes: true,
     run: () => json(JSON.stringify({ amount: 12.5, category: "Groceries", note: "ingest-test",
                                      qr: `upi://pay?pa=${TEST_UPI}&pn=ingest-test&mc=5411&mode=02&purpose=00&sign=abc` })),
+    also: (b) => b.pay_url === `gpay://upi/pay?pa=${TEST_UPI}&pn=ingest-test&cu=INR`
+      ? null : `unexpected link: ${JSON.stringify(b)}` },
+  { n: "a QR that fixes its amount keeps it in the Google Pay link", status: 200, writes: true,
+    run: () => json(JSON.stringify({ amount: 12.5, category: "Groceries", note: "ingest-test",
+                                     qr: `upi://pay?pa=${TEST_UPI}&pn=ingest-test&am=12.50` })),
     also: (b) => b.pay_url === `gpay://upi/pay?pa=${TEST_UPI}&pn=ingest-test&am=12.50&cu=INR`
       ? null : `unexpected link: ${JSON.stringify(b)}` },
+  { n: "GPay: logs, and opens Google Pay's home to scan there", status: 200, writes: true,
+    run: () => json(JSON.stringify({ amount: 13, category: "Misc", note: "ingest-test",
+                                     who: "GPay", qr: "", date: "" })),
+    also: (b) => b.open_url === "gpay://" && b.message === "Logged ₹13.00 · Misc"
+      ? null : `unexpected response: ${JSON.stringify(b)}` },
+  { n: "Log with an earlier date: that day, now's time, named in the message", status: 200, writes: true,
+    run: () => json(JSON.stringify({ amount: 14, category: "Food", note: "ingest-test",
+                                     who: "Log", qr: "", date: istDay(-2) })),
+    also: (b) => {
+      const want = istDay(-2);
+      const got = new Date(new Date(b.occurred_at).getTime() + 330 * 60000).toISOString().slice(0, 10);
+      return got === want && !b.open_url && b.message.startsWith("Logged ₹14.00 · Food · ")
+        ? null : `unexpected response: ${JSON.stringify(b)}`;
+    } },
+  { n: "Log with today's date is now, no date in the message", status: 200, writes: true,
+    run: () => json(JSON.stringify({ amount: 14, category: "Food", note: "ingest-test",
+                                     who: "Log", qr: "", date: istDay(0) })),
+    also: (b) => b.message === "Logged ₹14.00 · Food"
+      ? null : `unexpected response: ${JSON.stringify(b)}` },
+  { n: "Log on Splitwise with an earlier date keeps the bank untouched", status: 200, writes: true,
+    run: () => json(JSON.stringify({ amount: 14, category: "Food", note: "ingest-test",
+                                     who: "Log on Splitwise", qr: "", date: istDay(-1) })),
+    also: (b) => b.affects_balance === false && b.message.startsWith("Logged ₹14.00 · Food · on Splitwise · ")
+      ? null : `unexpected response: ${JSON.stringify(b)}` },
+  { n: "a date after today is refused", status: 400, err: "date_too_far_ahead",
+    run: () => json(JSON.stringify({ amount: 14, category: "Food", who: "Log", date: istDay(2) })) },
+  { n: "a date that does not exist is refused", status: 400, err: "invalid_date",
+    run: () => json(JSON.stringify({ amount: 14, category: "Food", who: "Log", date: "2026-02-30" })) },
   { n: "Without QR: logs, and opens Google Pay itself", status: 200, writes: true,
     run: () => json(JSON.stringify({ amount: 13, category: "Misc", note: "ingest-test",
                                      who: "Without QR", qr: "" })),
@@ -231,6 +264,11 @@ const CASES = [
     run: () => json(JSON.stringify({ amount: 0, category: "Food", who: "Just log" })),
     also: (b) => b.message === "Not saved: invalid_amount" ? null : `message: ${b.message}` },
 ];
+
+// The IST day `offset` days from today, YYYY-MM-DD: what the Shortcut's date picker sends.
+function istDay(offset) {
+  return new Date(Date.now() + (5 * 60 + 30) * 60000 + offset * 86400000).toISOString().slice(0, 10);
+}
 
 // Today's date with a fixed 13:04 local wall time and no zone at all.
 function isoLocalToday() {

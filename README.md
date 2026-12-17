@@ -9,7 +9,7 @@ So I built Droplet, a way to track where money goes and make sure I don't go bro
 ## How I Made It
 
 **The Simple Version:**
-- iPhone Shortcut on the Action Button: pay and log in one go (scan a UPI QR, Google Pay opens with the amount filled in, the expense is already saved)
+- iPhone Shortcut on the Action Button: pay and log in one go (type the amount and category, the expense is saved, then Google Pay opens to scan the QR)
 - Backend (Postgres + Supabase): Stores money numbers, does math
 - React Web App (I didn't mac at that time, Xcode requires mac only): Shows me how much of a usual week I have left
 
@@ -21,7 +21,7 @@ So I built Droplet, a way to track where money goes and make sure I don't go bro
 
 ## What It Does
 
-1. **You spend money** → Press the Action Button, scan the QR, enter your PIN in Google Pay. Logged.
+1. **You spend money** → Press the Action Button, pick GPay, type the amount, scan the QR in Google Pay and enter your PIN. Logged.
 2. **System calculates** → What does a usual week cost me? (recent weeks count more)
 3. **Shows you a number** → ₹X of a usual week left
 4. **You decide** → Coffee today or coffee tomorrow?
